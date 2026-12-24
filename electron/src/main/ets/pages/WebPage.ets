@@ -52,12 +52,14 @@ export struct WebPage {
         .backgroundColor(Color.Transparent)
         .margin({ bottom: 60 })
         .onProgressChange((event) => {
-          // 1.0.0 移除 onProgressChange 的逐帧日志：加载进度变化频繁，正式版刷屏且无诊断价值
+          hilog.info(this.domainId, this.logTag,
+            'onProgressChange: ', (event ? event.newProgress : -1));
           this.progress = event ? event.newProgress : 0;
         })
         .darkMode(WebDarkMode.Auto)
         .forceDarkAccess(true)
         .onLoadIntercept((event) => {
+          hilog.info(this.domainId, this.logTag, 'onLoadIntercept');
           return false;
         })
         .onErrorReceive((event) => {
@@ -74,12 +76,14 @@ export struct WebPage {
   }
 
   aboutToAppear(): void {
-    // 1.0.0 移除脚手架残留的 testTag 调试日志（会打印完整 URL 参数）
+    hilog.info(0x0000, 'testTag', 'aboutToAppear');
     const params = router.getParams() as Record<string, string>;
     this.webUrl = params.url ?? '';
+    hilog.info(0x0000, 'testTag', `webUrl: ${this.webUrl}`);
   }
 
   aboutToDisappear(): void {
+    hilog.info(0x0000, 'testTag', 'aboutToDisappear');
     if (this.webUrl) {
       this.controller.stop();
     }

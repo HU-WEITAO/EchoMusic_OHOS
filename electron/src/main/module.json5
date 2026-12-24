@@ -22,6 +22,11 @@
       {
         "name": "client_id",
         "value": ""
+      },
+      {
+        // Electron 40 不兼容变更：spawn/fork 拉起子进程必须显式声明 electron 二进制路径
+        "name": "electron_exec_path_ohos",
+        "value": "/data/storage/el1/bundle/libs/arm64/electron"
       }
     ],
     "requestPermissions": [
@@ -147,6 +152,27 @@
         "removeMissionAfterTerminate": true,
         "exported": true,
         "process": ':browser'
+      },
+      {
+        "name": "TaskManagerAbility",
+        "srcEntry": "./ets/entryability/TaskManagerAbility.ets",
+        "description": "$string:StatelessAbility_desc",
+        "label": "$string:StatelessAbility_label",
+        "startWindowIcon": "$media:app_icon",
+        "startWindowBackground": "$color:start_window_background",
+        "launchType": "specified",
+        "removeMissionAfterTerminate": true,
+        "exported": true
+      },
+      {
+        "name": "HideKeeperAbility",
+        "srcEntry": "./ets/entryability/HideKeeperAbility.ets",
+        "startWindowIcon": "$media:app_icon",
+        "startWindowBackground": "$color:start_window_background",
+        "launchType": "singleton",
+        "excludeFromMissions": true,
+        "removeMissionAfterTerminate": true,
+        "exported": false
       }
     ],
     "extensionAbilities": [

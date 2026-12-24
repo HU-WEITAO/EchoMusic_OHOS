@@ -5,12 +5,12 @@
       "value": "page from package"
     },
     {
-      "name": "button_ok",
-      "value": "确认"
+      "name": "reason",
+      "value": "是否允许获取设备位置信息"
     },
     {
-      "name": "button_cancel",
-      "value": "取消"
+      "name": "access_bluetooth",
+      "value": "是否允许使用蓝牙"
     },
     {
       "name": "microphone",
@@ -19,6 +19,10 @@
     {
       "name": "camera",
       "value": "是否允许使用相机"
+    },
+    {
+      "name": "reason_print",
+      "value": "\"打印\"请求用户授权"
     },
     {
       "name": "print_title",
@@ -37,24 +41,8 @@
       "value": "是否允许读取剪贴板"
     },
     {
-      "name": "location",
-      "value": "是否允许获取设备位置信息"
-    },
-    {
-      "name": "download_dir",
-      "value": "是否允许直接访问下载文件夹"
-    },
-    {
       "name": "distributed_datasync",
       "value": "是否允许不同设备间的数据交换"
-    },
-    {
-      "name": "documents_dir",
-      "value": "是否允许直接访问文档文件夹"
-    },
-    {
-      "name": "desktop_dir",
-      "value": "是否允许直接访问桌面文件夹"
     },
     {
       "name": "upload_default_type_description",
@@ -63,14 +51,6 @@
     {
       "name": "upload_all_file_description",
       "value": "所有文件(*.*)"
-    },
-    {
-      "name": "access_bluetooth",
-      "value": "是否允许使用蓝牙"
-    },
-    {
-      "name": "screen_capture",
-      "value": "是否允许截取屏幕"
     },
     {
       "name": "pasteBoard_dialog_title",

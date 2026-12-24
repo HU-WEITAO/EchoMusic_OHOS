@@ -297,4 +297,16 @@ export class EtsBridgeAdapter extends BaseAdapter {
         }
         return arr;
     }
+
+    // ============================================================
+    // Section 8: callArkTSAsyncFunction regression case
+    // ============================================================
+
+    @LogMethod
+    async testAsyncReturnString(): Promise<string> {
+        await new Promise<void>((resolve) => {
+            setTimeout(resolve, 50);
+        });
+        return 'async-ok';
+    }
 }

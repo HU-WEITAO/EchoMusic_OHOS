@@ -26,78 +26,53 @@
  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
- 
+
 import { NativeContext, WindowBound } from '../interface/CommonInterface';
 import LogUtil from '../utils/LogUtil';
 import JsBindingUtils from '../utils/JsBindingUtils';
 import { NodeContent, window } from '@kit.ArkUI';
-import { ConfigData, ContextType, PAD_IMMERSIVE_HIDE_SYSTEM_BAR } from '../common/Constants';
+import { CommandType, ConfigData, ContextType } from '../common/Constants';
 import { NodeHandleManager } from '../common/NodeHandleManager';
 import Inject from '../common/InjectModule';
 import { ContextAdapter } from '../adapter/ContextAdapter';
-import { MessageBox } from '../components/MessageBox';
-import { IMessageBoxParams } from '../adapter/DialogAdapter';
-import { AbilityManager } from '../common/AbilityManager';
-import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
 import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 
 @Component
 export struct WebNodeHandleWindow {
   private static TAG: string = 'WebNodeHandleWindow';
+  @LocalStorageLink('abilityId') abilityId: string = '';
+  @LocalStorageLink('originWindowId') originWindowId: number = 0;
   @LocalStorageLink('xcomponentId') xComponentId: string = '';
   @LocalStorageLink('startUri') startUri: string = '';
   @LocalStorageLink('appId') appId: string = '';
   @LocalStorageLink('window') window: window.Window | undefined = undefined;
   @LocalStorageLink('statusBarHeight') statusBarHeight: number = 0;
-  @LocalStorageProp('navIndicatorHeight') navIndicatorHeight: number = 0;
   @LocalStorageLink('cmdArgs') cmdArgs: string[] = [];
+  @LocalStorageLink('restoreHiddenWindowForExternalRelaunch')
+  restoreHiddenWindowForExternalRelaunch: boolean = false;
   private nativeContext: NativeContext = JsBindingUtils.getNativeContext(ContextType.kMainProcess);
   private nodeHandleManager = Inject.get(NodeHandleManager);
   private contextAdapter = Inject.get(ContextAdapter);
-  private deviceInfoAdapter =  Inject.get(DeviceInfoAdapter);
   @State nodeContent: NodeContent = new NodeContent();
-  private kBundleInstallDir = 'bundle-installation-dir';
-  private abilityManager = Inject.get(AbilityManager);
-  @State private messageBoxParams: IMessageBoxParams = {
-    messageBoxSettings: undefined,
-    icon: undefined,
-    callback: () => {}
-  };
-
-  private dialogController: CustomDialogController = new CustomDialogController({
-    builder: MessageBox({
-      title: this.messageBoxParams.messageBoxSettings?.title,
-      message: this.messageBoxParams.messageBoxSettings?.message,
-      detail: this.messageBoxParams.messageBoxSettings?.detail,
-      buttons: this.messageBoxParams.messageBoxSettings?.buttons,
-      checkboxLabel: this.messageBoxParams.messageBoxSettings?.checkbox_label,
-      checkboxChecked: this.messageBoxParams.messageBoxSettings?.checkbox_checked,
-      icon: this.messageBoxParams?.icon,
-      callback: this.messageBoxParams.callback
-    }),
-    cancel: () => {},
-    autoCancel: false,
-    alignment: DialogAlignment.Center,
-    customStyle: false,
-  })
-
-  setMessageBoxParams() {
-    const that = this;
-    return (messageBoxParams: IMessageBoxParams) => {
-      that.messageBoxParams = messageBoxParams;
-    }
-  }
-
+ 
   aboutToAppear(): void {
-    LogUtil.info(WebNodeHandleWindow.TAG, 'WebNodeHandleWindow aboutToAppear ' + this.xComponentId);
+    LogUtil.error(WebNodeHandleWindow.TAG, 'WebNodeHandleWindow aboutToAppear ' + this.xComponentId);
     this.nodeHandleManager.addNodeContent(this.xComponentId, this.nodeContent);
-    this.nativeContext.OnAbilityStartedCB(this.xComponentId);
+    this.nativeContext.OnContentLoaded(this.abilityId, this.originWindowId, this.xComponentId, this.nodeContent);
+    if (this.restoreHiddenWindowForExternalRelaunch) {
+      this.restoreHiddenWindowForExternalRelaunch = false;
+      this.contextAdapter.clearHiddenWindowId(this.xComponentId);
+      LogUtil.info(WebNodeHandleWindow.TAG,
+        'Restore hidden Electron BrowserWindow after NodeContent loaded: ' + this.xComponentId);
+      this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+        user_data: JSON.stringify({
+          argv: ['electron'],
+          workingDirectory: ''
+        })
+      });
+    }
     this.contextAdapter.setActiveWindow(this.xComponentId);
-    this.abilityManager.addMessageBox({
-      id: this.xComponentId,
-      setMessageBoxParams: this.setMessageBoxParams(),
-      dialogController: this.dialogController
-    });
+ 
     this.setDefaultBounds();
     let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId);
     CmdArgsHelper.preProcessArgs(vec_args);
@@ -105,6 +80,7 @@ export struct WebNodeHandleWindow {
   }
  
   aboutToDisappear(): void {
+    this.nativeContext.OnContentUnloaded(this.abilityId, this.originWindowId, this.xComponentId);
     this.nodeHandleManager.removeNodeContent(this.xComponentId);
   }
  
@@ -126,33 +102,11 @@ export struct WebNodeHandleWindow {
         height: prop.windowRect.height
       }
 
-      // 平板常规（全屏）模式下首帧就得按**真实避让区**裁剪：状态栏高度没扣 → 内容
-      // 会被状态栏压住（表现为「打开后无法正常显示」），所以这里向窗口查一次。
-      // 小横条高度沿用 LocalStorage 里的 navIndicatorHeight（由 WebAbility 的
-      // onPadWindowStageCreate / avoidAreaChange 写入），这里不另行查避让区 ——
-      // 多一路查询只会在启动阶段引入第三个不同的值。
-      let statusBarHeight = this.statusBarHeight;
-      let navIndicatorHeight = this.navIndicatorHeight;
-      // 真全沉浸（PAD_IMMERSIVE_HIDE_SYSTEM_BAR）下系统栏已隐藏，避让恒为 0：不再向窗口
-      // 查避让区 —— 查回来也是非 0（避让区不随系统栏显隐清零），照抄会让首帧就被缩进一块。
-      // 此时 statusBarHeight / navIndicatorHeight 均来自 LocalStorage，而 WebAbility 写的就是 0。
-      if (!PAD_IMMERSIVE_HIDE_SYSTEM_BAR && this.deviceInfoAdapter?.isNormalWindowMode() && this.window) {
-        try {
-          statusBarHeight = this.window.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
-          this.statusBarHeight = statusBarHeight;
-        } catch (error) {
-          LogUtil.error(WebNodeHandleWindow.TAG, `getWindowAvoidArea(SYSTEM) error, error = ${JSON.stringify(error)}`);
-        }
-      }
-      LogUtil.info(WebNodeHandleWindow.TAG,
-        `setDefaultBounds statusBar=${statusBarHeight} navIndicator=${navIndicatorHeight}`);
-
       let drawableRect: WindowBound = {
         left: prop.drawableRect.left,
-        top: prop.drawableRect.top + statusBarHeight,
+        top: prop.drawableRect.top + this.statusBarHeight,
         width: prop.drawableRect.width,
-        // 底部同时扣除小横条（导航指示条）高度，避免内容底边被遮挡
-        height: prop.drawableRect.height - statusBarHeight - navIndicatorHeight
+        height: prop.drawableRect.height - this.statusBarHeight
       }
       let displayId = prop.displayId ?? ConfigData.INVALID_DISPLAY_ID;
       this.nativeContext.OnWindowInitSize(windowRect, drawableRect, displayId);

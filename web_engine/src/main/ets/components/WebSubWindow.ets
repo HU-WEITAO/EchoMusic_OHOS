@@ -68,8 +68,8 @@ export struct WebSubWindow {
       .onDragMove((event?: DragEvent) => {
         let windowX = event?.getWindowX();
         let windowY = event?.getWindowY();
-        windowX = vp2px(windowX);
-        windowY = vp2px(windowY);
+        windowX = this.getUIContext().vp2px(windowX);
+        windowY = this.getUIContext().vp2px(windowY);
         this.dragDropAdapter.dragMove(this.xComponentId, windowX, windowY);
       })
       .onDragLeave(() => {

@@ -26,20 +26,24 @@
     "signingConfigs": [
       {
         "name": "default",
+        "type": "HarmonyOS",
         "material": {
-          "storePassword": "",
           "certpath": "",
           "keyAlias": "debugKey",
           "keyPassword": "",
           "profile": "",
           "signAlg": "SHA256withECDSA",
-          "storeFile": ""
-        },
-        "type": "HarmonyOS"
+          "storeFile": "",
+          "storePassword": ""
+        }
       }
     ]
   },
   "modules": [
+    {
+      "name": "account_quick_login",
+      "srcPath": "./account_quick_login"
+    },
     {
       "name": "electron",
       "srcPath": "./electron",

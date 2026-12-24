@@ -19,14 +19,6 @@ function closeWindow(id: number) {
   implSystemFloatingWindowAdapter().closeWindow(id);
 }
 
-function showWindow(id: number) {
-  implSystemFloatingWindowAdapter().showWindow(id);
-}
-
-function hideWindow(id: number) {
-  implSystemFloatingWindowAdapter().hideWindow(id);
-}
-
 function setBounds(id: number,
                    bounds: WindowBound,
                    onCompleted: (ret: boolean) => void) {
@@ -37,8 +29,24 @@ function setWindowLimits(minWidth: number, minHeight: number, maxWidth: number, 
   implSystemFloatingWindowAdapter().setWindowLimits(minWidth, minHeight, maxWidth, maxHeight, id);
 }
 
+function hideWindow(id: number): void {
+  implSystemFloatingWindowAdapter().hideWindow(id);
+}
+
+function showWindow(id: number): void {
+  implSystemFloatingWindowAdapter().showWindow(id);
+}
+
+function setMovable(id: number, movable: boolean): void {
+  implSystemFloatingWindowAdapter().setMovable(id, movable);
+}
+
 function setEnabled(enable: boolean, id: number): boolean {
   return implSystemFloatingWindowAdapter().setEnabled(enable, id);
+}
+
+function startWindowMoving(id: number) {
+  implSystemFloatingWindowAdapter().startWindowMoving(id);
 }
 
 function setBackgroundColor(id: number, argbColor: number) {
@@ -53,10 +61,6 @@ function setContentProtection(id: number, enable: boolean) {
   implSystemFloatingWindowAdapter().setContentProtection(id, enable);
 }
 
-function startWindowMoving(id: number) {
-  implSystemFloatingWindowAdapter().startWindowMoving(id);
-}
-
 function getOriginWindowId(id: number): number {
   return implSystemFloatingWindowAdapter().getOriginWindowId(id);
 }
@@ -69,15 +73,16 @@ export class SystemFloatingWindowAdapterBind {
   static bind() {
     JsBindingUtils.bindFunction("SystemFloatingWindow.CreateWindow", createWindow);
     JsBindingUtils.bindFunction("SystemFloatingWindow.CloseWindow", closeWindow);
-    JsBindingUtils.bindFunction("SystemFloatingWindow.ShowWindow", showWindow);
-    JsBindingUtils.bindFunction("SystemFloatingWindow.HideWindow", hideWindow);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetBounds", setBounds);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetWindowLimits", setWindowLimits);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.HideWindow", hideWindow);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.ShowWindow", showWindow);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.SetMovable", setMovable);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetEnabled", setEnabled);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.StartWindowMoving", startWindowMoving);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetBackgroundColor", setBackgroundColor);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetOpacity", setOpacity);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetContentProtection", setContentProtection);
-    JsBindingUtils.bindFunction("SystemFloatingWindow.StartWindowMoving", startWindowMoving);
     JsBindingUtils.bindFunction("SystemFloatingWindow.GetOriginWindowId", getOriginWindowId);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetWindowShadow", setWindowShadow);
   }

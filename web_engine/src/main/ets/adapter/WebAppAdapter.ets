@@ -14,7 +14,7 @@ import LogUtil from '../utils/LogUtil';
 import LogMethod from '../common/LogDecorator';
 import { DesktopShortcut } from '../interface/CommonInterface'
 import bundleManager from '@ohos.bundle.bundleManager';
-import { window } from '@kit.ArkUI';
+import { promptAction } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { kvManager, KVStoreInterface } from '../utils/KVStore';
 
@@ -47,16 +47,6 @@ export class WebAppAdapter extends BaseAdapter {
     const language: string | undefined = AppStorage.get('language');
     const msg = language?.includes('zh') ? errorInfo?.zh : errorInfo?.en;
     return errorInfo ? `${code}: ${msg}` : `${code}: Unknown error code.`;
-  }
-
-  // promptAction.showToast(自由函数) 自 API 18 起 deprecated,
-  // 改用 UIContext.getPromptAction().showToast()。
-  private showToast(ctx: common.UIAbilityContext, message: string | Resource): void {
-    window.getLastWindow(ctx).then((win: window.Window) => {
-      win.getUIContext().getPromptAction().showToast({ message, duration: 2000 });
-    }).catch((err: BusinessError) => {
-      LogUtil.error(TAG, 'showToast getLastWindow failed: ' + JSON.stringify(err));
-    });
   }
 
   @LogMethod
@@ -99,22 +89,29 @@ export class WebAppAdapter extends BaseAdapter {
               callback(true);
             }).catch((error: BusinessError) => {
             const msg = this.getErrorMessage(error.code);
-            LogUtil.error(TAG, `requestNewPinShortcut: call productViewManager.requestNewPinShortcut failed, code=${msg}`);
-            this.showToast(uiContext, msg);
+            LogUtil.error(TAG, `requestNewPinShortcut error. code is ${msg}`);
+            promptAction.showToast({
+              message: msg,
+              duration: 2000
+            });
             callback(false);
           })
         }).catch((error: BusinessError) => {
         const msg = this.getErrorMessage(error.code);
-        // const msg = `${JSON.stringify(error)}`;
         LogUtil.error(TAG, `checkPinShortcutPermitted error. code is ${msg}`);
-        this.showToast(uiContext, msg);
+        promptAction.showToast({
+          message: msg,
+          duration: 2000
+        });
         callback(false);
       })
     } catch (error) {
       const msg = this.getErrorMessage(error.code);
-      // const msg = `${JSON.stringify(error)}`;
       LogUtil.error(TAG, `createDesktopShortcut error. code is ${msg}`);
-      this.showToast(uiContext, $r('app.string.add_failed_tip'));
+      promptAction.showToast({
+        message: $r('app.string.add_failed_tip'),
+        duration: 2000
+      });
       callback(false);
     }
   }

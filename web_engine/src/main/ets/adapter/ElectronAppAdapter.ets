@@ -26,7 +26,6 @@ export class ElectronAppAdapter extends BaseAdapter {
   private bundleFlags = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION |
                         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_METADATA;
   private ctxAdapter: ContextAdapter;
-  private appProvisionType: string = "release";
 
   constructor(
     @inject(ContextAdapter) ctxAdapter: ContextAdapter,
@@ -38,7 +37,6 @@ export class ElectronAppAdapter extends BaseAdapter {
     try {
       let data = bundleManager.getBundleInfoForSelfSync(this.bundleFlags);
       this.bundleName = data.name;
-      this.appProvisionType = data.appInfo.appProvisionType;
     } catch (err) {
       let message = (err as BusinessError).message;
       LogUtil.error(TAG, `getBundleInfoForSelfSync failed.: ${message}`);
@@ -124,12 +122,31 @@ export class ElectronAppAdapter extends BaseAdapter {
 
   @LogMethod
   setLoginItemSettings(): void {
-    let context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
-    context.startAbility({
+    const context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+    if (!context) {
+      LogUtil.error(TAG, 'setLoginItemSettings: active context is unavailable');
+      return;
+    }
+    // 官方《鸿蒙开机自启体验优化》给出的「应用启动管理」页（需要
+    // 6.0.0.112 及以上系统）。普通应用没有 ohos.permission.MANAGE_APP_BOOT，
+    // 不能直接写系统自启列表，只能把用户带到设置页手动允许。
+    // 老版本系统不认识这个 uri 时退回「应用详情页」，用户仍可从那里进启动管理。
+    const want: Want = {
       bundleName: 'com.huawei.hmos.settings',
       abilityName: 'com.huawei.hmos.settings.MainAbility',
       uri: 'pc_app_setup_settings'
-    });
+    };
+    try {
+      context.startAbility(want).catch((err: BusinessError) => {
+        LogUtil.error(TAG,
+          `open app setup settings failed (${err.code}), fallback: ${err.message}`);
+        this.openApplicationInfoEntry();
+      });
+    } catch (err) {
+      LogUtil.error(TAG,
+        `startAbility threw, fallback: ${(err as BusinessError).message}`);
+      this.openApplicationInfoEntry();
+    }
   }
 
   @LogMethod
@@ -158,23 +175,18 @@ export class ElectronAppAdapter extends BaseAdapter {
   }
 
   @LogMethod
-  getPackagePublicInfo(): string {
-    LogUtil.info(TAG, `getPackagePublicInfo success: ${this.appProvisionType}.`);
-    return this.appProvisionType;
-  }
-
-  @LogMethod
   getHostName(): string {
     try {
-      let context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
-      let dmInstance = distributedDeviceManager.createDeviceManager(context.abilityInfo.bundleName);
-      let deviceName: string = dmInstance.getLocalDeviceName();
+      const context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+      const dmInstance = distributedDeviceManager.createDeviceManager(context.abilityInfo.bundleName);
+      const deviceName: string = dmInstance.getLocalDeviceName();
       LogUtil.info(TAG, 'local device name: ' + JSON.stringify(deviceName));
       return deviceName;
     } catch (err) {
-      let e: BusinessError = err as BusinessError;
-      LogUtil.error(TAG, 'getLocalDeviceName errCode:' + e.code + ',errMessage:' + e.message);
+      const error = err as BusinessError;
+      LogUtil.error(TAG, 'getLocalDeviceName errCode:' + error.code + ',errMessage:' + error.message);
       return '';
     }
   }
+
 };

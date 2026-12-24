@@ -3,59 +3,56 @@
 // found in the LICENSE file.
 
 import { WebWindow } from 'web_engine';
-import { KeyCode } from '@kit.InputKit';
 import CustomChildProcess from '../process/CustomChildProcess';
-
-interface IStyleData {
-  backgroundColor: string,
-  opacity: number
-};
-
-interface IUpdateStyle {
-  registerUpdateStyleFunction: Function,
-  removeUpdateStyleFunction: Function
-};
+import { KeyCode } from '@kit.InputKit';
+import LogUtil from 'web_engine/src/main/ets/utils/LogUtil';
+import { uiObserver } from '@kit.ArkUI';
+import { NativeContext } from 'web_engine/src/main/ets/interface/CommonInterface';
+import JsBindingUtils from 'web_engine/src/main/ets/utils/JsBindingUtils';
+import { ContextType } from 'web_engine/src/main/ets/common/Constants';
+import common from '@ohos.app.ability.common';
+import { consumeLyricViewBack } from '../utils/LyricBackBridge';
+ 
+const TAG: string = 'Index';
 
 CustomChildProcess.toString();
 let storage = LocalStorage.getShared();
 @Entry(storage)
 @Component
 struct Index {
-  @LocalStorageLink('updateStyle') updateStyle: IUpdateStyle = {
-    registerUpdateStyleFunction: (id: string, initStyle: IStyleData, func: (style: IStyleData) => void) => {},
-    removeUpdateStyleFunction: (id: string) => {}
-  };
-  @LocalStorageLink('xcomponentId') xcomponentId: string = '';
-  // 沉浸式：状态栏/小横条背后的底色跟随系统深浅色，避免深色模式下出现白色断带
-  @LocalStorageProp('useDarkMode') useDarkMode: boolean = false;
-
-  private initStyle: IStyleData = {
-    backgroundColor: 'ffffffff',
-    opacity: 1
-  };
-
-  @State private backgroundColor_: string =
-    this.useDarkMode ? '#FF26262A' : `#${this.initStyle.backgroundColor}`;
-  @State private opacity_: number = this.initStyle.opacity;
-
-  aboutToAppear() {
-    // registerUpdateStyleFunction
-    this.updateStyle.registerUpdateStyleFunction(this.xcomponentId, this.initStyle, (style: IStyleData) => {
-      this.backgroundColor_ = `#${style.backgroundColor}`;
-      this.opacity_ = style.opacity;
+  @LocalStorageLink('xcomponentId') xComponentId: string = '';
+  @LocalStorageProp('statusBarHeight') statusBarHeight: number = 0;
+  @State density: number = 0;
+  private nativeContext: NativeContext =
+    JsBindingUtils.getNativeContext(ContextType.kMainProcess);
+ 
+  aboutToAppear(): void {
+    uiObserver.on('densityUpdate', this.getUIContext(), (info: uiObserver.DensityInfo) => {
+      this.density = info.density;
     });
   }
-
-  aboutToDisappear() {
-    // removeUpdateStyleFunction
-    this.updateStyle.removeUpdateStyleFunction(this.xcomponentId);
+ 
+  aboutToDisappear(): void {
+    uiObserver.off('densityUpdate', this.getUIContext());
   }
 
+  onBackPress(): boolean {
+    // 播放页（歌词页）打开时，系统返回应先回主界面而不是退出应用。
+    // 其余场景一律保持官方 OnBackToLastPage() 原逻辑，见 LyricBackBridge.ets。
+    try {
+      // getContext() 已废弃，改用组件 UIContext 的宿主 Context。
+      const hostContext = this.getUIContext().getHostContext();
+      if (hostContext && consumeLyricViewBack(hostContext as common.UIAbilityContext)) {
+        return true;
+      }
+    } catch (e) {
+      // 状态桥异常时回退原逻辑，不能让返回键彻底失效。
+    }
+    this.nativeContext.OnBackToLastPage(this.xComponentId);
+    return true;
+  }
+  
   build() {
-    // 平板常规模式已改为"真正隐藏状态栏与小横条"（见 web_engine/common/Constants.ets
-    // 的 PAD_IMMERSIVE_HIDE_SYSTEM_BAR）：系统栏位置不再需要色条去补色，
-    // 原生内容直接铺满整屏 —— 原先的「顶部色条 + 内容 + 底部色条」三段式布局随之取消，
-    // 那条 400ms 一次的全窗口截屏取色链路（ImmersiveColorSampler）也一并删除。
     Row() {
       WebWindow()
     }.onKeyEvent((event?: KeyEvent) => {
@@ -65,9 +62,14 @@ struct Index {
         }
       }
     })
-    .backgroundColor(this.backgroundColor_)
-    .opacity(this.opacity_)
     .width('100%')
     .height('100%')
+    .padding({
+      top: this.getStatusBarHeight(),
+    })
+  }
+  getStatusBarHeight(): number {
+    LogUtil.info(TAG, 'Avoidance function, statusBarHeight:' + this.statusBarHeight + ',density:' + this.density);
+    return this.getUIContext().px2vp(this.statusBarHeight);
   }
 }

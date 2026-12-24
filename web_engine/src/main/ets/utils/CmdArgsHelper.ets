@@ -27,6 +27,8 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 import LogUtil from "./LogUtil";
+import bundleManager from '@ohos.bundle.bundleManager';
+import { BusinessError } from '@ohos.base';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { NativeContext } from "../interface/CommonInterface";
 import JsBindingUtils from "./JsBindingUtils";
@@ -43,15 +45,14 @@ export interface ParsedArg {
 
 export class CmdArgsHelper {
   private static readonly DEFAULT_ARGS: string[] = [
-    "electron",
+    "chrome",
     "--use-gl=egl",
     "--enable-features=UseOzonePlatform",
     "--ozone-platform=ohos",
     "--enable-logging",
     "--no-zygote",
     "--disable-gpu-watchdog",
-    "--disable-features=EnableDrDc",
-    "--inspect"
+    "--inspect",
   ];
   private static readonly BLOCKED_ARGS_NAME: Set<string> = new Set([
     'ozone-platform',
@@ -67,9 +68,34 @@ export class CmdArgsHelper {
     return JsBindingUtils.getNativeContext(ContextType.kMainProcess);
   }
 
+  /**
+   * Read the Electron executable path configured for the current deployment.
+   * HAP-bin and HNP packages use different sandbox paths, so this remains a
+   * module metadata setting instead of being tied to a bundle name in code.
+   */
+  private static detectElectronExecPath(): string {
+    try {
+      const bundleFlags = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION |
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_HAP_MODULE |
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_METADATA;
+      const bundleInfo = bundleManager.getBundleInfoForSelfSync(bundleFlags);
+      for (const hapModuleInfo of bundleInfo.hapModulesInfo) {
+        for (const item of hapModuleInfo.metadata ?? []) {
+          if (item.name === 'electron_exec_path_ohos' && item.value) {
+            return item.value;
+          }
+        }
+      }
+    } catch (err) {
+      const message = (err as BusinessError).message;
+      LogUtil.error(TAG, `detectElectronExecPath failed: ${message}`);
+    }
+    return '';
+  }
+
   public static buildArgs(startUri: string, userInputArgs?: string[], appId?: string): string[] {
     // 添加默认参数
-    let vec_args = CmdArgsHelper.DEFAULT_ARGS;
+    let vec_args = [...CmdArgsHelper.DEFAULT_ARGS];
 
     // pad添加 --in-process-gpu
     if (deviceInfo.deviceType === 'tablet') {
@@ -82,6 +108,10 @@ export class CmdArgsHelper {
 
     let resDir = '--bundle-installation-dir=' + getContext().resourceDir;
     vec_args.push(resDir);
+    const electronExecPath = CmdArgsHelper.detectElectronExecPath();
+    if (electronExecPath) {
+      vec_args.push(`--electron-exec-path-ohos=${electronExecPath}`);
+    }
     vec_args.push(startUri);
     if (appId !== undefined) {
       vec_args.push(appId);
@@ -136,7 +166,7 @@ export class CmdArgsHelper {
     // 合并系统需求(平板+安全模式)
     let systemJsFlags: string | null = null;
     if (needJitlessForTablet || securityJitless) {
-      systemJsFlags = '--jitless';
+      systemJsFlags = '--jitless --no-drumbrake-register-optimization';
     }
 
     // 从用户输入中解析js-flags
@@ -169,14 +199,9 @@ export class CmdArgsHelper {
       return userJsFlagsValue;
     }
 
-    // 情况4: 系统需要jitless，用户也输入了
-    // 检查用户输入是否已包含--jitless
-    if (userJsFlagsValue && userJsFlagsValue.includes('--jitless')) {
-      return userJsFlagsValue;
-    } else {
-      // 用户没输入jitless，系统需要，添加到最前面
-      return systemJsFlags + ' ' + userJsFlagsValue;
-    }
+    // 情况4: 系统需要jitless，用户也输入了。
+    // 系统安全参数放在最后，确保用户参数无法覆盖jitless及DrumBrake保护参数。
+    return userJsFlagsValue + ' ' + systemJsFlags;
   }
 
   public static getCmdArgs(args: Object | undefined): string[] {

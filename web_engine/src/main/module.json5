@@ -3,177 +3,36 @@
     "name": "web_engine",
     "type": "har",
     "deviceTypes": [
+      // phone 必须保留：仅声明 tablet/2in1 会被判为 PC 端应用，媒体实况窗消失（1.3.0 真机验证）
+      "phone",
       "tablet",
       "2in1"
     ],
+    // 2026-11-13 权限清理：原 26 条是 Chromium/Electron OHOS 通用适配层的
+    // 全量模板清单。经源码 + 主进程/渲染层产物逐条核查，其中 21 条无任何
+    // 调用点（5 条源码零命中、16 条仅有未触发的 adapter 实现），另外
+    // MICROPHONE 与 electron 主模块重复声明 —— 以上 22 条全部移除。
+    // 备份：同目录 module.json5.bak-before-permission-clean
+    // 2026-11-13 二次清理：再移除 CUSTOM_SCREEN_CAPTURE —— 听歌识曲「系统音频」
+    // 走 AVScreenCapture 的系统「允许使用你的屏幕」弹框，不需要声明权限；
+    // 全量载荷 777 个 JS 产物中对 PermissionManagerAdapter 的
+    // RequestPermissionCode('screenshot') 零命中（见 electron/src/main/module.json5 注释）。
+    // 备份：同目录 module.json5.bak-before-screenshot-perm
+    // 保留 3 条的真实调用点见 README-编译说明.md「三十、权限清理」。
     "requestPermissions": [
       {
-        "name": "ohos.permission.DISTRIBUTED_DATASYNC",
-        "reason": "$string:distributed_datasync"
-      },
-      {
+        // 主进程/渲染层 fetch、XMLHttpRequest、axios 网络请求
         "name": "ohos.permission.INTERNET"
       },
       {
-        "name": "ohos.permission.GET_NETWORK_INFO"
-      },
-      {
-        "name": "ohos.permission.ACCESS_CERT_MANAGER"
-      },
-      {
-        "name": "ohos.permission.RUNNING_LOCK"
-      },
-      {
-        "name": "ohos.permission.PRINT"
-      },
-      {
-        "name": "ohos.permission.PREPARE_APP_TERMINATE"
-      },
-      {
-        "name": "ohos.permission.ACCESS_BIOMETRIC"
-      },
-      {
-        "name": "ohos.permission.FILE_ACCESS_PERSIST"
-      },
-      {
-        "name": "ohos.permission.PRIVACY_WINDOW"
-      },
-      {
-        "name": "ohos.permission.SET_WINDOW_TRANSPARENT"
-      },
-      {
-        "name": "ohos.permission.WINDOW_TOPMOST"
-      },
-      {
-        "name": "ohos.permission.GYROSCOPE"
-      },
-      {
-        "name": "ohos.permission.ACCELEROMETER"
-      },
-      {
+        // 分享页 clipboard.readText / readClipboard
         "name": "ohos.permission.READ_PASTEBOARD",
-        "reason": "$string:access_pasteboard",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
+        "reason": "$string:access_pasteboard"
       },
       {
-        "name": "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY",
-        "reason": "$string:download_dir",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.READ_WRITE_DOCUMENTS_DIRECTORY",
-        "reason": "$string:documents_dir",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.READ_WRITE_DESKTOP_DIRECTORY",
-        "reason": "$string:desktop_dir",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.LOCATION",
-        "reason": "$string:location",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.APPROXIMATELY_LOCATION",
-        "reason": "$string:location",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.LOCATION_IN_BACKGROUND",
-        "reason": "$string:location",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.MICROPHONE",
-        "reason": "$string:microphone",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.CAMERA",
-        "reason": "$string:camera",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.ACCESS_BLUETOOTH",
-        "reason": "$string:access_bluetooth",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.CUSTOM_SCREEN_CAPTURE",
-        "reason": "$string:screen_capture",
-        "usedScene": {
-          "abilities": [
-            "FormAbility"
-          ],
-          "when":"always"
-        }
-      },
-      {
-        "name": "ohos.permission.SET_ABILITY_INSTANCE_INFO"
-      },
-      {
-        "name": "ohos.permission.GET_FILE_ICON"
-      },
-      {
-        "name": "ohos.permission.LOCK_WINDOW_CURSOR"
-      },
-    ],
-    "definePermissions": [
-      {
-        "name": "ohos.permission.LOCK_WINDOW_CURSOR"
-      },
+        // 透明窗口（桌面歌词 / 迷你窗），暂保留待业务复核
+        "name": "ohos.permission.SET_WINDOW_TRANSPARENT"
+      }
     ]
   }
 }

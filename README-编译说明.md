@@ -2,7 +2,7 @@
 
 这个文件夹**就是 DevEco Studio 的工程根目录**，直接 `File → Open` 打开本文件夹即可编译出 HAP。
 
-> ## 📌 当前状态速查（最后更新：2026-11-08，以本节为准）
+> ## 📌 当前状态速查（最后更新：2026-11-10 · 1.4.0 / Electron 40 迁移，以本节为准）
 >
 > **本文第一 ~ 十九节写于 2026-09-19 ~ 09-20，是当时的排查/编译档案；第七节的「SDK 降级到 API 23」已经作废。**
 > 2026-11-07 ~ 11-08 本轮（升级上游 v2.3.2 载荷、API 26、播控五元组、系统投播、AVScreenCapture 内录、UI/版本调整）之后的实际状态如下，
@@ -10,16 +10,17 @@
 >
 > | 项 | 当前值 |
 > | --- | --- |
-> | 应用版本 | `versionName = "1.3.0"`（**纯语义化，不能带括号构建号**），`versionCode = 1300232`（`AppScope/app.json5`）<br>界面与 CHANGELOG 里的完整写法 `1.3.0(1300232)` 属于展示层，不要回填进 `versionName`，否则应用市场报格式错 |
+> | 应用版本 | `versionName = "1.4.0"`（**纯语义化，不能带括号构建号**），`versionCode = 1400232`（`AppScope/app.json5`）<br>界面与 CHANGELOG 里的完整写法 `1.4.0(1400232)` 属于展示层，不要回填进 `versionName` |
 > | SDK | **已恢复 API 26**：`compatibleSdkVersion` = `targetSdkVersion` = `"26.0.0"`（`build-profile.json5`）<br>`oh-package.json5` / `hvigor-config.json5` 的 `modelVersion` 仍是 `"6.1.0"`，实测 API 26 下构建通过，无需改 |
 > | IDE | Windows / macOS 版 **DevEco Studio 26.0.0 Release**（自带 API 26 SDK）；鸿蒙电脑版 6.1.x Preview 只有 API 23，**打不了本工程的 API 26 包** |
 > | 签名 | `build-profile.json5` 现**已带本机 `signingConfigs`**（`C:/Users/47990/.ohos/config/...`），换机必须替换成自己的签名，见第一节 |
 > | 设备类型 | `deviceTypes = ["phone","tablet","2in1"]`，**`phone` 千万别删**（二次真机验证：删了媒体实况窗消失） |
 > | 新增原生库 | `electron/libs/arm64-v8a/libecho_screen_capture.so`（26 KB，AVScreenCapture 内录），随 `collectAllLibs` 打包，**HAP 构建不跑 CMake** |
 > | Electron 载荷 | 上游 v2.3.2 正式版 + 鸿蒙适配改动，前端源码在 `work/EchoMusic/`，产物在 `web_engine/src/main/resources/resfile/resources/` |
-> | 最新构建 | 2026-11-08 `assembleHap` **BUILD SUCCESSFUL**，`electron-default-signed.hap` ≈ 234 MB；`hdc install -r` 成功，设备侧 `bm dump` 为 `versionCode=1300232 / versionName=1.3.0` |
-> | 应用市场 | `versionName` 只写 `1.3.0`；系统/市场展示时会自己拼成 `1.3.0 (1300232)`，详见 20.1 |
-> | 新增/改动重点 | 播控中心五元组、AVCastPicker 系统投播、听歌识曲系统音频改走 AVScreenCapture、关于页/更新日志/QQ 二维码修复、版本号对齐 |
+> | 最新构建 | 2026-11-13 `assembleHap` **BUILD SUCCESSFUL**，`electron-default-signed.hap` ≈ 259 MB；包内 `versionCode=1400232 / versionName=1.4.0`，已真机安装验证（详见第三十二节） |
+> | 应用市场 | `versionName` 只写 `1.4.0`；系统/市场展示时会自己拼成 `1.4.0 (1400232)`，详见 20.1 |
+> | 新增/改动重点 | **1.4.0：Electron 40 / Chromium 144 运行时迁移（详见文末第二十一节）**；1.3.0 的播控五元组、AVCastPicker 投播、AVScreenCapture 内录、关于页/更新日志/QQ 二维码修复全部保留 |
+> | Electron 运行时 | **40.0.1-release / Chromium 144.0.7559.76**，`libelectron.so` 187 MB；1.3.0 为 Electron 34 / Chromium 132 |
 >
 > 第一 ~ 十九节中的「API 23 / 6.1.0(23) / 1.2.0 / 3000001 / 降级说明 / 8 个原生库」等表述均为**历史记录**，不再代表当前工程。
 
@@ -1909,3 +1910,805 @@ with zipfile.ZipFile(hap) as z:
 本轮各阶段的载荷/配置快照在工作区 `_payload_bak/`、`_backup_v1.2.0/` 与两个发行 zip 里
 （`EchoMusic_OHOS_v1.2.0_upstream-v2.3.2.zip`、`EchoMusic_OHOS_v1.3.0_upstream-v2.3.2.zip`），
 需要整体回退时优先用这些，而不是逐个 `.bak` 拼。
+
+---
+
+## 二十一、1.4.0 · Electron 40 / Chromium 144 运行时迁移（2026-11-10）
+
+### 21.1 迁移基底
+
+`v40.0.1.20261028.2-release.zip` 是华为 OpenHarmony Electron 适配工程的**正式发行版**
+（分支 `electron40-release`，`process.versions.electron` 为 `40.0.1-release`）。
+它不是「换个 so」：内含 `libelectron.so`（186,990,528 B）、`libadapter.so`（7,807,136 B）、
+`libffmpeg.so`、162+ 个新版 ArkTS、Chromium 144 运行时资源（`icudtl.dat` 10.8 MB、
+`resources.pak` 6.4 MB、V8 snapshot、locales、vulkan）以及一个默认 demo 载荷。
+
+1.3.0 用的是 Electron 34 / Chromium 132.0.6834.161；1.4.0 包内 UA 为
+`Chrome/144.0.7559.76`。上游 EchoMusic v2.3.2 声明的 Electron 43.7.6 只影响桌面端，
+鸿蒙包运行时由本适配层提供，改 `package.json` 无效。
+
+### 21.2 迁移方式：以新版适配层为基底，回迁本项目定制
+
+新版 `libadapter.so` 需要新版 `web_engine` 的 JsBinding 注册契约（新增 Battery /
+Geolocation / NativeMessaging / Ocr / PowerMonitor / ScreenlockMonitor /
+NetConnection / DefaultApplication / ExternalProtocol 等 9 个 Bind），
+只换 so 而保留旧 ArkTS 会在运行时缺注册函数。因此采用：
+
+- 新版 `ohos_hap` 全量作为基底（含 `web_engine` 新版 ArkTS、3 个 so、运行时资源、
+  `account_quick_login` 模块）；删除新版 demo 载荷 `resources/app`。
+- 回迁本项目 1.3.0 的 `EntryAbility.ets`（1434 行，播控五元组 / AVCastPicker 投播 /
+  命令桥接 / 后台保活 / 实况窗）、`PlaybackCaptureService.ets`、
+  `ScreenCaptureService.ets`、native 屏采模块（CMake + C++ + ArkTS 声明）、
+  `electron/src/main/module.json5`、应用名称与权限文案、AppScope 图标、
+  完整 Electron 载荷（`app/` 28 MB + `server/` 15 MB + `native/` + 两份 CHANGELOG）、
+  4 个旧 napi addon 与 `libc++_shared.so`。
+- `web_engine/src/main/module.json5` 用新版，但 `deviceTypes` 补回 `phone`
+  （新版 HAR 只有 tablet / 2in1，1.3.0 真机二次验证：去掉 phone 媒体实况窗消失）。
+
+### 21.3 必改项（不兼容变更）
+
+1. `electron/src/main/module.json5` 的 metadata 增加
+   `electron_exec_path_ohos = /data/storage/el1/bundle/libs/arm64/electron`。
+   Electron 40 起 spawn / fork 拉起子进程必须显式声明，否则 Node server 起不来。
+2. `build-profile.json5` 注册 `account_quick_login` 模块，`electron/oh-package.json5`
+   加同名依赖（新版 `pages/Login.ets` 会 import）。
+3. 补声明 `TaskManagerAbility` 与 `HideKeeperAbility`（新版窗口架构重构新增的 Ability）。
+4. `versionCode` 单调递增到 `1300233`，`versionName` 保持纯语义化 `1.4.0`。
+
+### 21.4 构建结果
+
+`assembleHap --mode module -p product=default -p buildMode=debug --no-daemon`
+→ **BUILD SUCCESSFUL**，52 个任务全部实际执行（0 up-to-date），约 1 分 44 秒。
+产物 `electron/build/default/outputs/default/electron-default-signed.hap` ≈ 259 MB，
+包内 `pack.info` 为 `bundleName=com.hwt.echomusic / versionCode=1300233 / versionName=1.4.0`，
+`deviceTypes=["phone","tablet","2in1"]`，27 项权限，2635 条目，ZIP 完整性通过。
+`libs/arm64-v8a/` 含 3 个新版 so + 4 个旧 addon + `libecho_screen_capture.so` +
+`libc++_shared.so`。
+
+### 21.5 尚未验证 / 已知风险
+
+- **本版本只有编译期验证，没有真机回归**。运行时兼容性需按
+  `EchoMusic_1.4.0_迁移与验证说明.txt` 的清单逐项验证。
+- 4 个 napi `.node` 是按 Electron 34 的 `libelectron.so` 链接的；Node-API 本身 ABI 稳定，
+  但换 187 MB 新版 so 后必须实测 `require` 能否加载（音频播放 / 采集 / 媒体控制 / 本地存储）。
+- 新版 `libelectron.so` 静态链接 `libc++_static`，包内仍保留 `libc++_shared.so` 供旧 addon 使用，
+  两套 C++ 运行时并存需实测无崩溃。
+- 1.3.0 的 `WindowVisibility.ts`（冗余 show/hide 抑制）只回迁了源码、**未接线**：
+  新版 `AppWindowAdapter` 已重构 hide/show 链路并自带 minimize 回退，需真机确认
+  迷你窗与窗口显隐是否仍正常，再决定是否补接线。
+- 新版适配层新增 `CUSTOM_SCREEN_CAPTURE` 等权限，应用市场权限勾选清单与隐私政策需按
+  27 项重核后重新提交。
+
+### 21.6 回滚
+
+`EchoMusic_1.3.0_完整工程备份_20261110_1830.zip`（730 MB / 8716 文件）是迁移前的
+完整可编译工程 + 签名/未签名 HAP 快照，内含 MD5 清单与恢复说明。
+
+---
+
+## 二十二、平板常规模式：状态栏自动隐藏 + 标题栏按钮收敛（2026-11-10 20:10）
+
+### 22.1 需求与判据
+
+只在**平板常规（全屏）模式**生效：自动隐藏系统状态栏；隐藏标题栏右上角自绘的
+迷你窗 / 全屏 / 最小化 / 最大化 / 关闭五个按钮；「更多」按钮顶到最右上角。
+**自由多窗、桌面模式、电脑模式、PC / 2in1 一律保持官方适配层原行为。**
+
+判据（三个条件同时成立，两处实现共用）：
+
+```
+deviceInfo.deviceType === 'tablet'
+&& settings.getValueSync(ctx, 'isSystemModePc', ...) !== 'true'          // 排除电脑/桌面/PC 模式
+&& settings.getValueSync(ctx, 'window_pcmode_switch_status', ...) !== 'true' // 排除自由多窗
+```
+
+### 22.2 改动清单（ArkTS 2 处 + 载荷 2 处）
+
+| 文件 | 改动 |
+| --- | --- |
+| `web_engine/src/main/ets/ability/WebBaseAbility.ets` | 新增 `protected isPadImmersiveMode()`；`updateAvoidAreaStatus` 在平板常规模式下把 `showStatusBar` 强制为 `false`。原逻辑 `!isFullScreen` 在 `onPadWindowStageCreate(false)` 时会把状态栏重新显示回来，这正是平板模式下那条状态栏的来源 |
+| `web_engine/src/main/ets/ability/WebAbility.ets` | `onPadWindowStageCreate` 与 `avoidAreaChange` 回调在平板常规模式下把 `statusBarHeight` 按 0 处理。**系统栏隐藏 ≠ 避让区归零**，不改这里顶部会留一条空白带；其它形态保留原避让值 |
+| `electron/src/main/ets/entryability/EntryAbility.ets` | 新增 `isPadNormalMode` / `syncPadMode` / `setupPadModeObserver`：复用播控中心的 `mc-command.json` 命令桥写 `padmode:1` / `padmode:0`；注册两个系统设置 observer 支持运行时切换；启动 2.5s 后补发一次初始状态 |
+| `app/dist/index.html` + `app/dist-electron/main/app-DQYu7Y77.js` | 主进程解析 padmode 命令 → `webContents.send('ohos:pad-mode', bool)`，并响应渲染层 `ohos:pad-mode:ready` 握手；前端给 `<html>` 挂 `ohos-pad-mode` 类，CSS 隐藏 `.titlebar-window-actions` / `.titlebar-window-divider`，`.titlebar-tools`（更多）自然成为最右元素 |
+
+`work/EchoMusic/index.html`（源码）、`work/EchoMusic/dist/index.html`、
+`work/EchoMusic/dist-electron/main/app-DQYu7Y77.js` 已同步，避免下次 Vite 重建丢失。
+
+### 22.3 时序说明
+
+主进程命令轮询启动时会把文件已有内容记为「已知」而跳过，所以 ArkTS 侧延迟
+2.5s 补发一次；同时主进程轮询启动时只解析 padmode 到内存变量，渲染层每秒发一次
+`ohos:pad-mode:ready` 握手（最多 30 次）直到拿到状态，保证冷启动与页面重载都能收敛。
+模式切换由 observer 立即下发，无需重启应用。
+
+### 22.4 构建结果与待验证
+
+`BUILD SUCCESSFUL in 1 min 1 s 253 ms`，日志 `_迁移分析/build_pad_mode.log`；
+日志中的 ArkTS WARN 均为原有 deprecated / may-throw 告警，本次改动行无告警。
+新包 259,213,971 B / 2635 条目，SHA256
+`7a8fb931d1110bf8b6a7c80fb61a57246f042b3e36b798a5761700594a2b8a0c`。
+包内已校验：`index.html` 含 `ohos-pad-mode`、`app-DQYu7Y77.js` 含 `ohosPadMode`、
+`modules.abc` 含 `padmode:` / `isSystemModePc` / `window_pcmode_switch_status`，
+上一轮 storage loader 与中文应用名修复仍在，ZIP 完整性通过。
+旧包备份 `_迁移分析/electron-default-signed.hap.bak-before-pad-mode`。
+
+**未真机验证**。实机需分别确认：① 平板模式冷启动状态栏隐藏、顶部无空白带；
+② 右上角只剩「更多」；③ 下拉控制中心/切自由多窗/切电脑模式后，状态栏与五个按钮
+按原样恢复；④ 两个系统设置键在本机 ROM 上的实际取值（可在日志里搜
+`pad mode synced:` 与 `updateAvoidAreaStatus: showStatusBar=`）。
+
+## 二十三、平板自由多窗：隐藏系统原生窗口三键（2026-11-10 20:32）【初版，实机无效】
+
+> **本节方案实机验证无效：用户安装后仍显示系统三键。失效原因与最终修正见
+> 第二十四节。保留本节仅为记录「依赖系统设置键做判据」这个坑，不要照此实现。**
+
+### 23.1 需求与范围
+
+平板进自由多窗后，系统会在窗口右上角再画一组原生「最大化 / 最小化 / 关闭」
+三键，与应用自绘标题栏（`WindowControls`）的按钮叠在一起。要求**只去掉自由多窗
+上的原生三键**；平板常规全屏、桌面模式、电脑模式、2in1 / PC 一律保持原样。
+1.3.0 曾处理过同一问题（见第十八节 `PAD_HIDE_SYSTEM_CAPTION_BUTTONS`），
+1.4.0 以官方 Electron 40 `ohos_hap` 为基底迁移时该策略丢失。
+
+### 23.2 根因
+
+新版把三键开关绑在 `ContextAdapter.isPadNormalModel()` 上：
+
+```ts
+if (this.contextAdapter?.isPadNormalModel() === false) {
+  window.setWindowTitleButtonVisible(this.maximizable, this.minimizable, this.closable);
+}
+```
+
+而 `windowPcmodeSwitchStatus` 字段默认 `false`，只有
+`onWindowStageCreate` **末尾**注册的 observer 才第一次读系统设置。窗口创建那一刻
+`isPadNormalModel()` 恒为 `tablet && !false = true`，于是走 else 分支
+（`tablet free multi-window model is disabled`），三键从没被关过，一直保持系统
+默认可见。另外 `setWindowDecorVisible(false)` 只隐藏标题栏**本体**，三键是独立
+控制的，不会被顺带关掉。
+
+### 23.3 判据
+
+`ContextAdapter.isPadFreeWindowMode()` 是本次唯一判据，供四处共用：
+
+```
+deviceInfo.deviceType === 'tablet'
+&& window_pcmode_switch_status === 'true'     // 自由多窗开启
+&& isSystemModePc !== 'true'                  // 排除电脑 / 桌面 / PC 模式
+&& hideTitleBar === true                      // 应用自绘标题栏（WebAbility 内）
+```
+
+比官方 `isPadNormalModel()` 多一层 `isSystemModePc` 排除，保证不误伤其它形态。
+
+### 23.4 改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `web_engine/.../common/Constants.ets` | 新增总开关 `PAD_FREEWINDOW_HIDE_CAPTION_BUTTONS = true`（置 false 即可整体回滚到系统画三键） |
+| `web_engine/.../adapter/ContextAdapter.ets` | 构造时同步 `updateWindowPcmodeSwitchStatus()`，修掉冷启动状态滞后；新增 `isPadFreeWindowMode()` |
+| `web_engine/.../ability/WebAbility.ets` | 新增 `applyFreeWindowCaptionButtonPolicy()`：`setWindowTitleButtonVisible(false,false,false)` + `OnCaptionButtonRectChange` 归零；在 loadContent 创建窗口、`window_pcmode_switch_status` observer 回调、observer 注册完成、`windowStatusChange` 四处重压，覆盖冷启动 / 模式切换 / 最大化还原 |
+| `web_engine/.../adapter/AppWindowAdapter.ets` | 第二道闸：平板自由多窗下拦截前端运行期 `SetWindowButtonVisibility(true)` 与 `setUseNativeFrame(true)`，防止三键被重新打开 |
+
+其它形态分支一行未改；非自由多窗时策略方法直接 return，不主动恢复三键，
+交由官方原逻辑管理。
+
+### 23.5 构建结果与待验证
+
+`BUILD SUCCESSFUL in 28 s 384 ms`，日志 `_迁移分析/build_caption_fix.log`，
+`ArkTS:ERROR` 计数 0，日志中的 WARN 均为原有 `arkts-no-classes-as-obj` /
+`unavailable to phone` / `may-throw` 告警，本次改动行无告警。
+新包 **259,219,121 B / 2635 条目**，SHA256
+`19e254d5975df6b1537a1cbca8d4fd015dc36fb71b31a88158ebc7256cff68a4`。
+`modules.abc` 已校验含 `isPadFreeWindowMode` /
+`PAD_FREEWINDOW_HIDE_CAPTION_BUTTONS` / `pad free-window policy` /
+`isSystemModePc`；前几轮的 storage loader、中文应用名、平板常规模式状态栏与
+按钮收敛修复全部仍在，ZIP 完整性通过。旧包备份
+`_迁移分析/electron-default-signed.hap.bak-before-caption-fix`。
+
+**实机验证结果：无效，仍显示系统三键**。原因与修正见第二十四节。
+
+## 二十四、三键修复返工：去掉模式判据（2026-11-10 20:45）
+
+### 24.1 上一版为什么没生效
+
+23 节把三键策略和运行期拦截闸都绑在 `ContextAdapter.isPadFreeWindowMode()` 上：
+
+```
+deviceType === 'tablet'
+&& window_pcmode_switch_status === 'true'
+&& isSystemModePc !== 'true'
+```
+
+实机上这些系统设置键的取值不满足（新版 ROM 上键名/取值/上报时机与旧版不同，
+`isSystemModePc` 也可能为 true），于是 `applyXxxPolicy()` 内部的
+`!== true` 判定直接 return，`AppWindowAdapter` 的两道闸也一起静默失效——
+**两处防御同时被同一个脆弱判据废掉**。1.3.0 的已验证实现根本不看任何模式判据，
+这一点在迁移时被过度设计掉了。
+
+### 24.2 最终判据
+
+回到 1.3.0 的做法，只保留两条、**不依赖任何系统设置键**：
+
+```
+PAD_HIDE_SYSTEM_CAPTION_BUTTONS === true
+&& deviceInfo.deviceType === 'tablet'
+&& hideTitleBar === true            // 应用自绘标题栏（仅 WebAbility 内可判）
+```
+
+平板常规全屏本来就不画三键，所以「平板全形态隐藏」与用户要的「去掉自由多窗
+上的系统三键」实际效果一致；2in1 / PC / phone 一律走官方原逻辑。上一轮的
+状态栏隐藏与「更多」按钮收敛（第二十二节）逻辑完全不变。
+
+### 24.3 改动
+
+| 文件 | 改动 |
+|---|---|
+| `common/Constants.ets` | `PAD_FREEWINDOW_HIDE_CAPTION_BUTTONS` → `PAD_HIDE_SYSTEM_CAPTION_BUTTONS`（与 1.3.0 同名），注释写明禁止再加模式判据 |
+| `adapter/ContextAdapter.ets` | 删除 `isPadFreeWindowMode()`；保留构造阶段同步读设置（仅修 `isPadNormalModel()` 冷启动滞后），与三键策略解耦 |
+| `ability/WebAbility.ets` | `applyFreeWindowCaptionButtonPolicy` → `applySystemCaptionButtonPolicy`，判据简化为上述两条；新增 `WINDOW_SHOWN` 重压、`windowTitleButtonRectChange` 里「rect 非零即再压」兜底、**400ms / 1500ms / 3500ms 三次延迟补压**（Electron 40 在开窗后才由 Chromium 下发 frame preference，可能重新打开三键）；成功/跳过都打 `pad policy:` 日志便于抓现场 |
+| `adapter/AppWindowAdapter.ets` | 两道闸判据同步改为 `deviceType === 'tablet'`，拦截 `SetWindowButtonVisibility(true)` / `setUseNativeFrame(true)` |
+
+策略现在共 6 类触发点：窗口创建、observer 回调、observer 注册完成、
+`windowStatusChange`、`WINDOW_SHOWN`、三键 rect 变化，外加 3 次延迟补压。
+
+### 24.4 构建结果与诊断
+
+`BUILD SUCCESSFUL in 27 s 429 ms`，`_迁移分析/build_caption_fix2.log`，
+`ArkTS:ERROR` 计数 0。新包 **259,218,313 B / 2635 条目**，SHA256
+`c906687083a4d31cd723250517fc16f67d2dcacf0bf8133afa12f6448a212911`。
+`modules.abc` 含 `PAD_HIDE_SYSTEM_CAPTION_BUTTONS` /
+`applySystemCaptionButtonPolicy` / `native caption buttons hidden` /
+`pad policy: skip`，旧常量与旧判据均已消失；前几轮 storage loader、
+中文应用名、平板常规模式状态栏与按钮收敛修复全部仍在，ZIP 完整性通过。
+旧包备份 `_迁移分析/electron-default-signed.hap.bak-before-caption-fix2`。
+
+若实机仍显示三键，用 hilog 抓启动日志定位：
+
+```
+hdc shell hilog -w clear
+hdc shell hilog | grep -i "pad policy"
+```
+
+- 看到 `pad policy: native caption buttons hidden (deviceType=tablet, ...)`
+  → 策略已执行，说明 `setWindowTitleButtonVisible` 在该 ROM 的自由多窗下
+  管不到这组按钮（可能是 SceneBoard 独立绘制的悬浮窗口控制条），需要改走
+  内容遮挡 / `setWindowDecorHeight` 方案。
+- 只看到 `pad policy: skip (...)` → 按日志里的 `deviceType` / `hideTitleBar`
+  值定位判据。
+- 一条都没有 → 装的不是本包，或日志被过滤，先核对包的 SHA256 再重装。
+
+## 二十五、快捷卡片在触屏设备恢复桌面 hover 交互（2026-11-11 08:54）
+
+### 25.1 现象与根因
+
+侧边栏顶部默认的两张快捷卡片就是 `为您推荐`(home) 与 `探索发现`(explore)，
+由 `SidebarShortcuts.vue` 渲染。源码与编译产物
+`dist/assets/MainLayout-D2Xgv9ab.css` 里原本有一段为无 hover 设备准备的适配：
+
+```css
+@media (hover: none) {
+  .shortcut-remove { opacity: 1; pointer-events: auto; }
+  .sidebar-shortcuts:not(.is-collapsed) .shortcut-label { opacity: 1; }
+  .sidebar-shortcuts:not(.is-collapsed) .shortcut-icon { opacity: 0; }
+}
+```
+
+它把「鼠标悬停态」强制常驻：卡片默认显示文字标签、隐藏图标、右上角常驻
+删除 ×。而桌面端设计是默认显示图标，只有 `:hover` / `:has(:focus-visible)`
+才切成文字 + 删除按钮。OHOS 平板/手机上报 `hover: none`，于是看到的就是
+「本该光标移过去才出现的状态一直显示着」。这不是 Electron 40 迁移引入的，
+是上游为触屏做的适配与实机预期不符。
+
+### 25.2 改动
+
+- `work/EchoMusic/src/renderer/layouts/SidebarShortcuts.vue`：删除该
+  `@media (hover: none)` 块，保留说明注释，避免后续再加回来。
+- 两处编译产物 `dist/assets/MainLayout-D2Xgv9ab.css`（`work/EchoMusic/dist`
+  与 1.4.0 载荷）移除压缩后的同段规则，替换为标记注释
+  `/*[EchoMusic OHOS] shortcut cards keep desktop hover behaviour ...*/`；
+  两份文件 md5 保持一致。
+
+只影响 `hover: none` 的触屏环境。`hover: hover` 的桌面、接鼠标的自由多窗、
+电脑模式 / PC 原本就走默认逻辑，行为完全不变。触屏点按后 Chromium 会保留
+`:hover`，删除按钮仍可点；即使不出现，也能在「添加卡片」弹窗里点击已添加
+项移除，功能不丢失。该 CSS 由 `Loading-*.js` / `router-*.js` 的 Vite 依赖
+数组预加载，已确认加载链路。
+
+### 25.3 构建与校验
+
+`BUILD SUCCESSFUL in 58 s 500 ms`，`_迁移分析/build_shortcut_hover.log`，
+ArkTS ERROR 0。新包 **259,218,321 B / 2635 条目**，SHA256
+`d176b4daf41249fb5961a769f6a1d82b5e2c6142cc0616a2fea5393a9310f8a3`。
+包内 CSS 已验证 `@media (hover:none)` 残留 0、默认图标 `opacity:1` /
+文字 `opacity:0`、hover 才显示文字与删除按钮；前几轮 storage loader、
+中文应用名、平板常规模式、平板三键修复全部仍在，ZIP 完整性通过。
+旧包备份 `_迁移分析/electron-default-signed.hap.bak-before-shortcut-hover`。
+
+**未真机验证**：装上后确认触屏下两张卡片默认只显示图标，指针移入（或
+点按后）才显示文字与删除 ×。
+
+## 二十六、平板模式按钮收敛补齐到播放页（2026-11-11 09:05）
+
+### 26.1 为什么播放页没生效
+
+第二十二节的规则写在 `dist/index.html` 的全局样式里，只命中
+`.titlebar-window-actions` / `.titlebar-window-divider` / `.titlebar-tools`，
+这些 class 只存在于主界面 `TitleBar.vue`。
+
+播放页（`App.vue` 里 Teleport 的全屏 `LyricPage` 覆盖层，与主窗口是同一个
+document）走的是另一套顶部栏：`LyricPageTitlebar.vue` → `OverlayHeader.vue`
+→ `WindowControls.vue`，DOM 结构是：
+
+```html
+<header class="native-titlebar overlay-header">
+  <div class="drag-region"></div>
+  <div class="overlay-header-left">返回按钮</div>
+  <div class="window-actions no-drag overlay-header-controls">
+    <button class="window-action">mini</button>
+    <button class="window-action">全屏</button>
+    <div class="window-caption-controls">最小化 / 最大化 / 关闭</div>
+  </div>
+</header>
+```
+
+没有 `.titlebar-window-actions` 这一层，所以 `html.ohos-pad-mode` 类虽然
+已挂上（状态桥正常，主界面生效即为证据），CSS 也命中不到，五个按钮照常
+显示。`Loading.vue` / `Login.vue` 同样使用 `OverlayHeader`，一并受影响。
+
+### 26.2 改动
+
+三份 `index.html`（Vite 源码模板 `work/EchoMusic/index.html`、
+`work/EchoMusic/dist/index.html`、1.4.0 载荷 `dist/index.html`）在
+`ohos-pad-mode` 样式块内追加：
+
+```css
+html.ohos-pad-mode .overlay-header .window-action,
+html.ohos-pad-mode .overlay-header .window-caption-controls,
+html.ohos-pad-mode .overlay-header-controls .window-action,
+html.ohos-pad-mode .overlay-header-controls .window-caption-controls {
+  display: none !important;
+}
+```
+
+同时用 `.overlay-header`（一定存在的祖先）与 `.overlay-header-controls`
+（Vue class 继承落到 `WindowControls` 根元素）两组祖先，避免依赖单一
+attribute 继承行为。只隐藏五个按钮本身，不动 `.window-actions` 容器，
+`CloseActionDialog` 不受影响。判据与下发链路完全复用第二十二节，
+自由多窗 / 桌面 / 电脑 / PC 依旧走原逻辑。
+
+**注意**：播放页顶部栏本身没有「更多」按钮（播放页的更多菜单在底部
+`LyricPlayerControls` 的 `PlayerBarMoreMenu`）。所以本节能做到的是
+「播放页右上角不再出现五个窗口按钮」；若也要在播放页右上角放「更多」，
+需要改 Vue 组件新增入口，另行处理。
+
+### 26.3 构建结果
+
+`BUILD SUCCESSFUL in 49 s 175 ms`，`_迁移分析/build_lyric_pad_mode2.log`，
+ArkTS ERROR 0。新包 **259,218,312 B / 2635 条目**，SHA256
+`fd0e3d48298795cf625e4c554485fa4e52bbff625b6b60bb403a900d7b873d0c`。
+包内已验证四条新规则、原 `.titlebar-window-actions` 规则与
+`ohos:pad-mode:ready` 握手都在；第二十五节快捷卡片修复、前几轮
+storage loader / 中文应用名 / 平板状态栏 / 三键策略全部仍在，
+ZIP 完整性通过。旧包备份
+`_迁移分析/electron-default-signed.hap.bak-before-lyric-pad-mode`。
+
+**未真机验证**。
+
+## 二十七、系统返回：播放页打开时回主界面而不是退到桌面（2026-11-11 09:19）
+
+### 27.1 现象与根因
+
+全屏播放页（歌词页）里做系统全局返回，应用直接退到桌面，而不是先关掉
+播放页回到主界面。
+
+Electron 40 官方适配层在 `electron/src/main/ets/pages/Index.ets` 与
+`NodeHandleWindow.ets` **新增**了 `onBackPress()`，无条件调用
+`NativeContext.OnBackToLastPage()` 并 `return true` 消费返回。Chromium 在
+单页应用里没有可回退的导航历史，这一步等于把应用退到后台。1.3.0 的
+适配层没有 `onBackPress`（`onBackPress` grep 为空），所以这是 1.4.0
+以新版适配层为基底迁移后新引入的行为，不是回迁代码写错。
+
+### 27.2 判据与链路
+
+只改「播放页打开」这一种场景，**其余所有形态的返回行为一行不动**。
+renderer 没有 fs 权限，ArkTS 又要同步决定是否消费返回，因此用沙箱
+状态文件 + 已验证可用的 `mc-command.json` 命令桥串起来：
+
+```
+前端 MutationObserver 监听 .lyric-overlay-host
+  → ipcRenderer.send('ohos:lyric-state', bool)
+  → 主进程写 app.getPath('userData')/lyric-state.json（'1' / '0'）
+  → onBackPress() 同步读 ApplicationContext.filesDir/lyric-state.json
+      = '1' → 写 mc-command.json 命令 back:lyric，return true 消费返回
+      ≠ '1' → 走官方 OnBackToLastPage() + return true（原逻辑）
+  → 主进程 120ms 轮询解析 back:lyric → webContents.send('ohos:back')
+  → 前端点击播放页标题栏 .close-btn 关闭歌词页（找不到时派发 Escape 兜底）
+```
+
+目录必须取 `ApplicationContext.filesDir`（应用级），与
+`app.getPath('userData')` 对齐；用 `UIAbilityContext.filesDir` 会写到
+模块级沙箱，主进程永远看不到 —— 这是第十节已经踩过的坑。
+
+### 27.3 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `electron/.../utils/LyricBackBridge.ets` | 新建。`consumeLyricViewBack()`：读状态文件、写 `back:lyric` 命令；读不到文件或写命令失败一律返回 false 回退原逻辑，不让返回键失效 |
+| `electron/.../pages/Index.ets`、`NodeHandleWindow.ets` | `onBackPress()` 先问 Bridge，未命中保持官方原调用 |
+| 主进程 `app-DQYu7Y77.js`（work + 载荷两份） | 顶层注册 `ipcMain.on('ohos:lyric-state')` 写状态文件；`mk()` 增加 `back:lyric` 分支发 `ohos:back` |
+| 三份 `index.html`（Vite 模板 / work/dist / 载荷） | 新增 IIFE：状态上报（MutationObserver + 合并调度）、`ohos:back` 监听关播放页 |
+
+命令的 `seq` 取负数，避免与 `EntryAbility.writeMediaCommand` 的自增序号
+冲突；每次写入内容都不同，主进程按文件全文去重，连按两次返回不会被吞。
+关闭播放页优先点 `.close-btn`（`LyricPageTitlebar` 的返回按钮，最终
+`player.toggleLyricView(false)`），自定义皮肤没有该按钮时派发 Escape，
+`LyricPage.handleKeydown` 会按「先关弹窗/面板、再关页面」的正常语义处理。
+
+### 27.4 构建结果与诊断
+
+`BUILD SUCCESSFUL in 53 s 961 ms`，`_迁移分析/build_lyric_back.log`，
+ArkTS ERROR 0（仅 `getContext` / `getShared` 的 deprecated 告警，与工程
+原有同类告警一致）。新包 **259,227,862 B / 2635 条目**，SHA256
+`d606dd5f2bc4b2a33c729154f8394a7da87e28b6d3ddc3526c773774c5c017b5`。
+包内已逐项校验 `modules.abc` 含 `consumeLyricViewBack` /
+`lyric-state.json` / `back:lyric`，入口含上报与监听，主进程含状态写入与
+命令分支；第二十六节及此前全部修复仍在，ZIP 完整性通过。旧包备份
+`_迁移分析/electron-default-signed.hap.bak-before-lyric-back`。
+
+**未真机验证**。装上后若行为不符，按日志分流：
+
+```
+hdc shell hilog | grep -i "LyricBackBridge\|MediaControls.*back"
+```
+
+- 有 `lyric view open: back consumed` 但仍退桌面 → 返回事件没有走
+  `onBackPress`，需改走系统返回拦截的另一条路径；
+- 只有 `lyric view open` 没有后续 → 命令桥轮询未启动（它依赖
+  `echo-media-controls.node` 初始化成功），检查 `Ohos command file watch started`；
+- 一条都没有 → 播放页状态没上报到 `lyric-state.json`，先核对
+  包的 SHA256，再查前端 `ohos:lyric-state` 是否发出。
+
+---
+
+## 二十八、编译告警清理 + 真机覆盖安装（2026-11-11 09:3x）
+
+### 28.1 告警盘点（基于 `_迁移分析/build_lyric_back.log` 全量统计）
+
+`ArkTS:WARN` 共 **410 条，ArkTS ERROR 0**，全部是 DevEco/ArkTS 编译器的
+静态提示，不是运行错误。分类：
+
+| 类别 | 条数 | 性质 |
+| --- | --- | --- |
+| `Function may throw exceptions` | 117 | 同步 API 未包 try/catch 的提醒 |
+| `Classes cannot be used as objects` | 76 | Electron 40 DI 用 `Inject.get(SomeClass)`，ArkTS 语法约束 |
+| 权限 / 设备可用性 / syscap 提示 | ~170 | 适配层覆盖 phone/tablet/2in1 全形态、全 Electron API 的必然结果 |
+| 各类 deprecated API | ~47 | 全局 `vp2px` / `getContext` / `getShared` / `showToast` 等 |
+
+其中「本轮迁移新引入」的只有 `Index.ets` / `NodeHandleWindow.ets` 里两处
+`getContext(this)`。**不为消除告警去改上游适配层**：DI 容器、router、
+AlertDialog、权限清单、`deviceTypes`（删 `phone` 会让实况窗消失）任何一处
+大改都可能破坏已验证的功能，收益远小于风险。
+
+### 28.2 本轮实际修复（12 条，均为等价 API 替换）
+
+- `electron/src/main/ets/pages/Index.ets`、`NodeHandleWindow.ets`：
+  `getContext(this)` → `this.getUIContext().getHostContext()`（空值判断 +
+  `as common.UIAbilityContext`），仍保留 try/catch 回退官方返回逻辑；
+- `web_engine/src/main/ets/components/WebWindow.ets`、`WebSubWindow.ets`、
+  `WebEmbeddedWindow.ets`、`WebWindowNode.ets`：拖拽坐标换算的 8 处全局
+  `vp2px()` → `this.getUIContext().vp2px()`（同语义，官方推荐迁移）；
+- `web_engine/src/main/ets/ability/WebAbility.ets`：`registerKeyObserver`
+  用的 `getContext(this)` → UIAbility 自带的 `this.context`；
+- `account_quick_login/.../QuickLoginButtonComponent.ets`：
+  `promptAction.showToast` → `this.getUIContext().getPromptAction().showToast()`。
+
+SDK API 均先在
+`D:\Huawei\DevEco Studio\sdk\default\openharmony\ets\api\@ohos.arkui.UIContext.d.ts`
+核对过签名（`getHostContext(): Context | undefined`、`vp2px(number)`、
+`getPromptAction(): PromptAction.showToast`）。
+
+### 28.3 结果与留存告警
+
+`BUILD SUCCESSFUL in 25 s 538 ms`，`_迁移分析/build_warning_fix.log`，
+**ArkTS ERROR 0，WARN 410 → 398**（vp2px 12→4、getContext 7→4、
+showToast 4→3）。剩余 398 条全部是上表所列上游适配层的静态提示，
+**不影响编译、签名、安装与运行**；DevEco 全量 Rebuild 仍会看到它们。
+
+新包 **259,231,460 B / 2635 条目**，SHA256
+`84b4fb9569fd57ea22ac42970855bef20e16145339c93a512358b1145bd6b34f`，
+ZIP 完整性通过。旧包备份
+`_迁移分析/electron-default-signed.hap.bak-before-warning-fix`。
+告警统计脚本 `_迁移分析/analyze_warnings.py`（自动识别 UTF-8 / UTF-16
+日志，`Tee-Object` 在 PowerShell 5.1 下写出的是 UTF-16LE，直接按 UTF-8
+读会误判成 0 条），对比结果 `warnings_summary_before.txt` /
+`warnings_summary_after.txt`。
+
+### 28.4 真机安装
+
+```
+hdc -t 192.168.3.61:45751 install -r \
+  electron/build/default/outputs/default/electron-default-signed.hap
+```
+
+`HUAWEI MatePad Edge`（HarmonyOS 7.0.0 / API 26）返回
+`install bundle successfully`、`AppMod finish`（`-r` 保留用户数据覆盖安装）；
+设备侧 `bm dump -n com.hwt.echomusic` 复核为
+**`versionCode=1300233 / versionName=1.4.0`**。本轮只动 ArkTS 壳层，
+版本号、载荷、签名配置均未变。
+
+---
+
+## 二十九、设置页「开机自启动」接入鸿蒙系统能力（2026-11-11 10:0x）
+
+### 29.1 先说清楚接口限制
+
+需求里给的 `@ohos.app.ability.autoStartupManager` 文档是**旧版系统接口**
+（`on` / `off` / `setApplicationAutoStartup` / `cancelApplicationAutoStartup` /
+`queryAllAutoStartupApplications`）：全部要求 `ohos.permission.MANAGE_APP_BOOT`，
+非系统签名应用调用一律 **202 "non-system app called system api"**。
+所以应用内不可能有一个能直接写系统自启列表的开关，硬接只会装上一个点了
+就报错的假开关。
+
+**实际采用**（华为开发者博客《鸿蒙开机自启体验优化》的同名模块公开能力）：
+
+| 能力 | 接口 | 起始版本 |
+| --- | --- | --- |
+| 读真实状态 | `autoStartupManager.getAutoStartupStatusForSelf(): Promise<boolean>` | API 21 |
+| 判断设备支持 | `autoStartupManager.isAutoStartupSupported(): boolean` | API 26 |
+| 变更设置 | `startAbility` 拉起系统「应用启动管理」页，由用户手动允许/取消 | 系统 6.0.0.112+ |
+
+跳转 Want（真机已用 `aa start` 单独验证可用）：
+
+```ts
+{ bundleName: 'com.huawei.hmos.settings',
+  abilityName: 'com.huawei.hmos.settings.MainAbility',
+  uri: 'pc_app_setup_settings' }
+```
+
+### 29.2 工程里原本就有的半条链路
+
+- 设置页 `WindowSettingsSection.vue` 早有「启动行为 → 开机自启动」Switch，
+  `settingStore.syncAutoLaunch()` → IPC `update-auto-launch`；
+- 壳层 `ElectronAppAdapter.ets` 早有 `setLoginItemSettings()` → `startAbility`，
+  以及 `getLoginItemSettings(callback)` → `getAutoStartupStatusForSelf()`；
+- **断在主进程**：`src/main/window/index.ts` 的 `update-auto-launch` 监听器在
+  OHOS 上把 `app.setLoginItemSettings()` 跳过了（当年的理由是壳层会弹系统设置页，
+  冷启动同步时会误弹）。于是开关在鸿蒙上只改本地值，不触发任何系统动作；
+- 壳层跳转 uri 也还是老的 `application_settings`，不是应用启动管理页。
+
+### 29.3 本轮改动
+
+1. **ArkTS**：新建 `electron/src/main/ets/utils/AutoStartupBridge.ets`，
+   用公开接口查询 `{supported, enabled}`；`EntryAbility.ets` 在 `onCreate`
+   延后 3.2s（等主进程命令轮询就绪）与每次 `onForeground`（从系统设置返回）
+   经既有 `mc-command.json` 命令桥下发 `autostart:<0|1>:<0|1>`。
+   `ElectronAppAdapter.setLoginItemSettings()` 改用 `pc_app_setup_settings`，
+   失败自动回退到应用详情页 `application_info_entry`。
+2. **主进程**：`update-auto-launch` 去掉 OHOS 跳过（**启动时的同步仍跳过**，
+   避免冷启动弹设置页）；`mk()` 增加 `autostart:` 分支，
+   `webContents.send('ohos:auto-start-status', ...)` 并缓存；新增
+   `ipcMain.handle('ohos:auto-start-status:get')`。源码与三份
+   `app-DQYu7Y77.js` 同步（补丁脚本 `_迁移分析/patch_auto_start_main.py`）。
+3. **前端**：不重新 `vite build`，沿用项目既有的 index.html 注入模式
+   （`_迁移分析/patch_auto_start_html.py`，Vite 模板 + 4 份 dist），
+   在「开机自启动」项下补两行：系统真实状态 + 「点击开关会打开系统
+   「应用启动管理」，需手动允许或取消」。`MutationObserver` 挂载、
+   设置页打开/窗口恢复时经 `invoke` 取缓存刷新。
+
+### 29.4 真机验证（MatePad Edge / 7.0.0 / API 26）
+
+```
+hilog -x | grep -iE 'AutoStartupBridge|autostart:'
+```
+
+```
+isAutoStartupSupported=false, sdkApiVersion=26
+auto startup status = false
+media command written: autostart:0:1
+```
+
+注意：该设备 `isAutoStartupSupported()` 返回 **false**，但
+`getAutoStartupStatusForSelf()` 实际可用并返回真实值。所以
+`AutoStartupBridge.ets` **不把设备能力判断当硬门槛** —— 总是尝试查询，
+查询失败才回落；否则开关会被误判成「设备不支持」而直接灰掉。
+`autostart:0:1` = 支持查询 / 当前未允许；用户在系统设置里允许后回前台
+会变成 `autostart:1:1`，设置项状态文字同步更新。
+
+`hdc -t 192.168.3.61:45751 install -r` 成功、`aa start` 成功、进程存活。
+
+### 29.5 构建结果
+
+`BUILD SUCCESSFUL in 51 s 722 ms`，`_迁移分析/build_autostart2.log`，
+ArkTS **ERROR 0 / WARN 398**（与上一轮持平，没有新增告警）。
+新包 **259,239,175 B / 2635 条目**，SHA256
+`d544ff3d86108ea4aada33dc9580657a99bda5516dae4cd0be949d5d6c6d9d25`，
+ZIP 完整；包内 `modules.abc` 含 `AutoStartupBridge` /
+`pc_app_setup_settings`，`index.html` 含状态提示，主进程 JS 含
+`autostart:` 分支且 OHOS 跳过已移除。旧包备份
+`_迁移分析/electron-default-signed.hap.bak-before-autostart`。
+
+**使用方式**：设置 → 窗口行为 → 启动行为 → 拨动「开机自启动」→
+系统「应用启动管理」页打开 → 手动允许/取消 → 返回应用，状态文字自动刷新。
+应用本身不会、也无法替用户写入系统自启列表。
+
+---
+
+## 三十、状态栏图标重绘与权限精简（2026-11-13）
+
+### 30.1 状态栏音乐图标
+
+`_迁移分析/gen_statusbar_icon.py` 生成 96×96 纯黑/纯白单色八分音符，
+8× 超采样 + LANCZOS。经四轮修正定稿：符干右边缘精确对齐符头旋转椭圆的
+**最右点**（该点切线恰好竖直），两段相切连成一条线；符头右上弧与符干
+左边缘之间补二次贝塞尔腋窝圆角；符头压扁、符干拉长到 y=5，使
+符干/符头高度比约 2.1。产物在
+`electron/src/main/resources/rawfile/statusbar_icon_{black,white}.png`，
+改动后必须同步 `electron/build/default/intermediates/res/default/resources/rawfile/`
+并重新 `assembleHap`。
+
+### 30.2 权限精简
+
+最终 HAP 的 `module.json` 原合并出 **28 条声明 / 27 个唯一权限名**：
+`electron` 主模块 2 条，其余 26 条来自 `web_engine`（HAR）的 Chromium/Electron
+OHOS 通用全能力模板。逐条核查源码与 `app/dist-electron`、`app/dist/assets`
+产物后，确认 **21 条无任何调用点**（5 条源码零命中、16 条仅有未触发的
+adapter 实现），另有 `MICROPHONE` 在主模块与 HAR 重复声明。
+
+本轮删除（共 22 条声明项）：
+
+```
+GET_NETWORK_INFO            READ_WRITE_DOWNLOAD_DIRECTORY
+READ_WRITE_DOCUMENTS_DIRECTORY   READ_WRITE_DESKTOP_DIRECTORY
+LOCATION                   APPROXIMATELY_LOCATION
+ACCESS_CERT_MANAGER        CAMERA
+PRINT                      ACCESS_BIOMETRIC
+SYSTEM_FLOAT_WINDOW        DISTRIBUTED_DATASYNC
+ACCESS_BLUETOOTH           FILE_ACCESS_PERSIST
+PREPARE_APP_TERMINATE      GYROSCOPE
+ACCELEROMETER              SET_ABILITY_INSTANCE_INFO
+GET_FILE_ICON              PRIVACY_WINDOW
+LOCK_WINDOW_CURSOR         (web_engine 的重复 MICROPHONE)
+```
+
+同时删除 `web_engine/src/main/module.json5` 末尾的 `definePermissions`
+（只定义了 `LOCK_WINDOW_CURSOR` 的模板占位）。其中 6 条 `usedScene.abilities`
+指向工程里根本不存在的 `FormAbility`，属悬空引用。
+
+**保留 6 个唯一权限名**：
+
+| 权限 | 真实调用点 |
+| --- | --- |
+| `KEEP_BACKGROUND_RUNNING` | `EntryAbility.ets:1544` `startBackgroundRunning(AUDIO_PLAYBACK)` |
+| `MICROPHONE` | `PlaybackCaptureService.ets:177,224,234` `SOURCE_TYPE_MIC` + 运行时申请 |
+| `INTERNET` | 主进程/渲染层 `fetch`、`XMLHttpRequest`、axios |
+| `READ_PASTEBOARD` | `app-DQYu7Y77.js:95` `clipboard.readText()`（隐私记录实测 55 次读取） |
+| `SET_WINDOW_TRANSPARENT` | 透明窗口（桌面歌词/迷你窗），**权限必要性待复核** |
+| `CUSTOM_SCREEN_CAPTURE` | AVScreenCapture 系统音频内录，**实际走系统录屏弹框，声明多余待复核** |
+
+后两条能力在用但声明存疑，未随本轮删除；确认后可一并移除，
+最终只剩 4 个必需权限。
+
+备份：`web_engine/src/main/module.json5.bak-before-permission-clean`、
+`electron/src/main/module.json5.bak-before-permission-clean`（主模块未改，留档）。
+构建日志 `_迁移分析/build_perm_clean.log`（BUILD SUCCESSFUL in 1 min 47 s），
+新 HAP `259,254,549 B`，`install bundle successfully`。
+
+### 30.3 真机验证（MatePad Edge / 7.0.0 / API 26）
+
+- 解包校验：最终 `module.json` 的 `requestPermissions` **6 条**、
+  `definePermissions` **0 条**，21 个被删权限名全部不存在。
+- `aa force-stop` + `aa start` 成功，主进程 / NetworkService / Renderer 均存活。
+- 系统设置 → EchoMusic 应用详情页权限区只剩「应用联网 / 麦克风 /
+  剪贴板 / 截屏」4 个用户可授权项（其余为 system_grant 不显示开关），
+  无权限报错弹窗；`bm dump` 的 `reqPermissionDetails` 与上述 6 条完全一致。
+- hilog 中出现的 `CUSTOM_SANDBOX` / `CALLED_UIEXTENSION_ON_LOCK_SCREEN`
+  PERMISSION_DENIED 来自系统隐私中心 `SettingsPermissionAbility` 自身，
+  与本应用无关。
+
+**注意**：`READ_PASTEBOARD`、`SYSTEM_FLOAT_WINDOW`、
+`READ_WRITE_DESKTOP_DIRECTORY` 是 `system_basic` 级，普通应用需证书 ACL
+才能实际拿到；本轮只保留了第一条（有真实调用点）。
+
+---
+
+## 三十一、移除截屏权限 CUSTOM_SCREEN_CAPTURE（2026-11-13）
+
+第三十节保留的两条「存疑」权限中，先确认并移除 `CUSTOM_SCREEN_CAPTURE`。
+
+**判定依据**：
+
+- 听歌识曲「系统音频」走 `libecho_screen_capture.so` 的 `OH_AVScreenCapture`，
+  系统自行弹出「允许使用你的屏幕」确认框；`electron/src/main/module.json5:43`
+  已注明「AVScreenCapture 本身不需要在 requestPermissions 里声明权限」。
+- `web_engine/src/main/ets/adapter/PermissionManagerAdapter.ets:58` 虽有
+  `['screenshot', ['ohos.permission.CUSTOM_SCREEN_CAPTURE']]` 映射，但它是
+  Chromium 通用桥，只在 native 调 `RequestPermissionCode('screenshot')` 时生效；
+  对 `resfile/resources/app/` 下 **777 个 JS 产物**全量检索，该调用零命中。
+- `string.json` 的 `screenshot*` 文案与上述映射属模板死代码，未删除，
+  不影响最终权限清单。
+
+**改动**：`web_engine/src/main/module.json5` 删掉该声明（4 条 → 3 条），
+`SET_WINDOW_TRANSPARENT` 仍保留待复核。备份
+`web_engine/src/main/module.json5.bak-before-screenshot-perm`，构建日志
+`_迁移分析/build_perm_screenshot_removed.log`（BUILD SUCCESSFUL）。
+
+**最终 HAP**：`requestPermissions` 共 5 条（主模块 2 + web_engine 3）：
+`KEEP_BACKGROUND_RUNNING` / `MICROPHONE` / `INTERNET` / `READ_PASTEBOARD` /
+`SET_WINDOW_TRANSPARENT`；`definePermissions` 0 条。
+
+**真机验证**：`install bundle successfully`，主进程 / NetworkService /
+Renderer 均存活；`bm dump` 中 `CUSTOM_SCREEN_CAPTURE` 命中数 **0**；
+截图 `_迁移分析/perm_no_capture_device.jpeg` 应用界面正常。hilog 里
+`PlaybackCapture` 采到 188160 字节 PCM 后识别接口返回 502 /
+`error_code=40000`，属上游服务业务错误，与权限无关。
+
+---
+
+## 三十二、1.4.0 发布信息调整（2026-11-13）
+
+### 32.1 版本号
+
+`AppScope/app.json5` 的 `versionCode` 由 `1300233` 改为 **`1400232`**，
+`versionName` 保持纯语义化 **`1.4.0`**（不要把括号构建号写进 `versionName`，
+否则应用市场格式不合规且包信息会重复显示）。构建号递增，覆盖安装
+不会清空沙箱数据。界面「当前版本」由
+`app/dist/assets/AboutSettingsSection-CZYLvIZ-.js` 硬编码，同步改为
+`1.4.0(1400232)`；CHANGELOG 标题同步改为 `## 1.4.0(1400232)`
+（根 `CHANGELOG.md` 沿用不带构建号的 `## 1.4.0`）。
+
+> 本文档 20.1 等历史章节里保留的 `1300233` 是当时的记录，未回改。
+
+### 32.2 更新日志
+
+1.4.0 段落整体替换为以下 5 条，历史版本（1.3.0 / 1.1.0 / 1.0.0）段落保留：
+
+- 运行时升级至 Electron 40.0.1，性能及稳定性提升
+- 优化系统界面的逻辑，歌词界面可系统全局返回主界面
+- 优化平板模式右上角功能按钮，优化电脑模式/电脑桌面的显示效果
+- PC及2in1设备支持设置开机自启动
+- 优化鸿蒙系统冗余权限
+
+应用内「设置 → 关于 → 更新日志」由主进程 `app:get-changelog` 读取，
+候选路径首选 `resources/resfile/resources/CHANGELOG.md`、次选
+`resources/resfile/resources/app/CHANGELOG.md`，**两份必须同时同步**。
+
+### 32.3 同步清单
+
+补丁脚本 `_迁移分析/patch_version_1400232.py`（自动保留 CRLF/LF、备份至
+`_迁移分析/version_backup_1400232/`），共改动 8 个文件：
+
+| 文件 | 改动 |
+| --- | --- |
+| `AppScope/app.json5` | `versionCode` → 1400232，注释同步 |
+| 根 `CHANGELOG.md` | 1.4.0 段落替换（标题不带构建号） |
+| `web_engine/.../resfile/resources/CHANGELOG.md` | 1.4.0 段落 + 标题构建号 |
+| `web_engine/.../resfile/resources/app/CHANGELOG.md` | 同上 |
+| `electron/build/.../intermediates/res/.../resources/CHANGELOG.md` | 中间产物同步 |
+| `electron/build/.../intermediates/res/.../resources/app/CHANGELOG.md` | 中间产物同步 |
+| `app/dist/assets/AboutSettingsSection-CZYLvIZ-.js`（源目录） | 关于页版本号 |
+| `app/dist/assets/AboutSettingsSection-CZYLvIZ-.js`（中间产物） | 关于页版本号 |
+
+### 32.4 构建与真机验证
+
+构建日志 `_迁移分析/build_version_1400232.log`（**BUILD SUCCESSFUL**），
+HAP `electron/build/default/outputs/default/electron-default-signed.hap`
+259,254,544 B。解包校验：`versionCode=1400232 / versionName=1.4.0`、
+`requestPermissions` 5 条（第三十一节的清理结果保留）、包内两份 CHANGELOG
+与 AboutSettingsSection JS 均为新内容、`1300233` 零残留、rawfile 状态栏
+图标仍在包内。
+
+`install bundle successfully`，`aa start` 后主进程 / NetworkService /
+Renderer 均存活；`bm dump` 显示 `versionCode: 1400232` /
+`versionName: "1.4.0"`。
+
+**应用内实机验证**：真机「设置 → 关于」显示
+`Version 1.4.0(1400232)`；点「更新日志」，弹窗标题为
+`1.4.0(1400232)`、正文为上述 5 条，分隔线后接 1.3.0 等历史版本，
+渲染正常无残留旧文案。截图
+`_迁移分析/changelog_1400232_device.jpeg`（另存设置页截图
+`_迁移分析/settings_open.jpeg`）。
+
+> 补充：设备沙箱 `/data/storage/el1/bundle/...` 下的文件
+> `hdc shell` 无读权限（Permission denied），所以包内内容以解包校验 +
+> 应用内 UI 截图为准。真机模拟点击用 `uinput -T -c <x> <y>`
+> （该设备无 `input` 命令）。

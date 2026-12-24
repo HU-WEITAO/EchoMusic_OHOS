@@ -8,7 +8,7 @@ import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { avSession as AVSessionManager } from '@kit.AVSessionKit';
 import { AVCastPickerState, AVCastPickerStyle } from '@ohos.multimedia.avCastPickerParam';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, settings } from '@kit.BasicServicesKit';
 import { statusBarManager } from '@kit.DeskTopExtensionKit';
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -21,6 +21,7 @@ import { wantAgent, WantAgent } from '@kit.AbilityKit';
 
 import { WebAbility } from 'web_engine';
 import { PlaybackCaptureService } from './PlaybackCaptureService';
+import { queryAutoStartupStatus } from '../utils/AutoStartupBridge';
 
 /** 原生层 → ArkTS：播放状态外发事件（JSON 数据） */
 const EVENT_STATE = 'echomusic.mc.state';
@@ -59,8 +60,17 @@ const TAG = 'MediaBridge';
  */
 const TRANSPORT_CMD_DEDUP_MS = 300;
 
-export default class EntryAbility extends WebAbility {
-  private mediaSession: AVSessionManager.AVSession | undefined = undefined;
+/** 主进程设置存储（echomusic.sqlite.json）里与本文件相关的最小结构 */
+interface StartMinimizedDb {
+  kv?: Record<string, string>;
+}
+
+/** kv["main:settings"] 里只关心「启动时最小化到托盘」 */
+interface StartMinimizedSettings {
+  startMinimized?: boolean;
+}
+
+export default class EntryAbility extends WebAbility {  private mediaSession: AVSessionManager.AVSession | undefined = undefined;
   private stateSubscriber: commonEventManager.CommonEventSubscriber | undefined = undefined;
   /** 最近一次播放状态（timeline 事件只带进度，需与状态合并上报） */
   private lastState: AVSessionManager.PlaybackState = AVSessionManager.PlaybackState.PLAYBACK_STATE_INITIAL;
@@ -80,6 +90,19 @@ export default class EntryAbility extends WebAbility {
   private traySyncRetryTimer: number = -1;
   /** 状态栏能力检测重试次数 */
   private traySetupRetries: number = 0;
+  /**
+   * 状态栏图标是否使用高清（96px / 640ppi ≈ 24vp）资源。
+   *
+   * 24×24 的 PNG 在 3x 屏上会被系统放大到 72px，边缘直接变成台阶（用户反馈
+   * 「锯齿感明显」）。这里改用 96×96 的抗锯齿单色音符，并通过 fitDensity
+   * 告诉系统它占 24vp。若某些版本对 PixelMap 尺寸有上限（1010710001），
+   * 自动退回 24×24，保证图标不会因此彻底消失。
+   */
+  private trayIconHighRes: boolean = true;
+  /** 「启动时最小化到托盘」：主进程写在沙箱里的标记（见 onStartMinimizedHide） */
+  private startHiddenWanted: boolean = false;
+  /** 已在壳层把主窗口真正收起（用于托盘点击时直接 showAbility） */
+  private startHiddenApplied: boolean = false;
   /** 长时任务（AUDIO_PLAYBACK）当前是否已申请：退后台保活 + 媒体实况窗的前置条件 */
   private continuousTaskActive: boolean = false;
   /** 长时任务绑定的 wantAgent（通知卡片点击回到应用），首次申请时创建并复用 */
@@ -90,6 +113,8 @@ export default class EntryAbility extends WebAbility {
   private pendingContinuousTaskPlaying: boolean = false;
   /** 是否存在待同步的长时任务目标态 */
   private continuousTaskSyncPending: boolean = false;
+  /** 最近一次下发给渲染层的「平板常规模式」状态（undefined = 尚未下发） */
+  private padModeSynced: boolean | undefined = undefined;
 
   // ---- 播控中心封面（AVSession mediaImage 只认 PixelMap，必须自己解码）----
   /** 最近一次元数据的各字段：封面异步解码完成后要整份重建 AVMetadata 再下发 */
@@ -183,23 +208,220 @@ export default class EntryAbility extends WebAbility {
     }
     this.setupStatusBarIcon();
     this.publishColorMode();
+    this.setupColorModeSync();
+    this.startHiddenWanted = this.readStartMinimized();
+    this.setupPadModeObserver();
+    this.setupAutoStartupSync();
   }
 
   /**
-   * 系统深浅色 → 主进程（壳层 nativeTheme 不感知系统主题，经 CommonEvent 桥同步）。
-   * @param mode 指定模式（onConfigurationUpdate 必须传回调参数）；缺省读 context.config
+   * 「平板常规（全屏）模式」判据。
+   *
+   * 只有这一种形态需要隐藏系统状态栏 / 自绘窗口按钮：
+   *  - deviceType 必须是 tablet（手机、2in1、PC 一律不算）；
+   *  - 系统未开「电脑模式 / 桌面模式 / PC 模式」（isSystemModePc）；
+   *  - 未开「自由多窗」（window_pcmode_switch_status）。
+   * 判据与 web_engine 里 ContextAdapter.isPadNormalModel / WebAbility 的平板分支保持一致。
+   */
+  private isPadNormalMode(): boolean {
+    try {
+      if (deviceInfo.deviceType !== 'tablet') {
+        return false;
+      }
+      const isPcMode = settings.getValueSync(this.context, 'isSystemModePc', 'false',
+        settings.domainName.USER_PROPERTY);
+      const isFreeWindow = settings.getValueSync(this.context, 'window_pcmode_switch_status', 'false',
+        settings.domainName.USER_PROPERTY);
+      return String(isPcMode) !== 'true' && String(isFreeWindow) !== 'true';
+    } catch (e) {
+      hilog.warn(0x0000, TAG, `read pad mode failed: ${(e as BusinessError).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * 把当前形态下发给渲染层。
+   *
+   * 复用播控中心已有的 mc-command.json 命令文件桥：主进程 120ms 轮询，解析出
+   * padmode:1 / padmode:0 后 webContents.send('ohos:pad-mode', bool)，
+   * 前端 index.html 据此给 <html> 挂/摘 ohos-pad-mode 类。
+   */
+  private syncPadMode(force: boolean): void {
+    const next = this.isPadNormalMode();
+    if (!force && next === this.padModeSynced) {
+      return;
+    }
+    this.padModeSynced = next;
+    this.writeMediaCommand(`padmode:${next ? '1' : '0'}`);
+    hilog.info(0x0000, TAG, `pad mode synced: ${next}`);
+  }
+
+  /** 启动即监听系统形态切换，并在主进程轮询就绪后补发一次初始状态。 */
+  private setupPadModeObserver(): void {
+    const notify = () => this.syncPadMode(false);
+    try {
+      settings.registerKeyObserver(this.context, 'window_pcmode_switch_status',
+        settings.domainName.USER_PROPERTY, notify);
+      settings.registerKeyObserver(this.context, 'isSystemModePc',
+        settings.domainName.USER_PROPERTY, notify);
+    } catch (e) {
+      hilog.warn(0x0000, TAG, `register pad mode observer failed: ${(e as BusinessError).message}`);
+    }
+    // 主进程的命令文件轮询启动时会把已有内容当成「已知」吞掉，所以延后补发一次，
+    // 保证冷启动时渲染层也能拿到正确的初始形态（切模式时由 observer 立即下发）。
+    setTimeout(() => this.syncPadMode(true), 2500);
+  }
+
+  /**
+   * 把系统「开机自启」真实状态下发给渲染层的设置页。
+   *
+   * 普通应用不能写系统自启列表（autoStartupManager 的 set 系列是系统接口，
+   * 非系统应用返回 202），所以这里只负责读取与展示；用户改设置由
+   * ElectronAppAdapter.setLoginItemSettings() 拉起系统「应用启动管理」页。
+   * 复用播控中心已有的 mc-command.json 命令桥，主进程解析 autostart: 后
+   * webContents.send('ohos:auto-start-status', ...)。
+   */
+  private syncAutoStartupStatus(): void {
+    queryAutoStartupStatus((status) => {
+      // writeMediaCommand 自带 seq/at，内容每次不同，不会被主进程按全文去重吞掉。
+      this.writeMediaCommand(
+        `autostart:${status.enabled ? '1' : '0'}:${status.supported ? '1' : '0'}`);
+    });
+  }
+
+  private setupAutoStartupSync(): void {
+    // 与 padmode 同理：主进程命令轮询启动时会把已有内容当成「已知」吞掉，
+    // 延后补发一次初始状态；之后每次回前台（onForeground）都会刷新。
+    setTimeout(() => this.syncAutoStartupStatus(), 3200);
+  }
+
+  /**
+   * 系统深浅色 → 主进程。
+   *
+   * 两条通道都要走：
+   *  1. CommonEvent（publishCmd）：切主题时实时生效；
+   *  2. 沙箱命令文件（writeMediaCommand）：冷启动时 CommonEvent 往往在
+   *     Electron 主进程开始监听之前就发出去了，事件会被丢掉，主进程
+   *     nativeTheme / 窗口底色停留在「浅色」——深色系统下页面内容已是深色、
+   *     窗口底色却是 #f5f5f7，整屏看起来被「压暗/发灰」。这里额外写文件，
+   *     并在主进程轮询就绪后补发两次（同 padmode 的做法）。
    */
   private publishColorMode(mode?: ConfigurationConstant.ColorMode): void {
     try {
       const effective = mode !== undefined ? mode : this.context.config?.colorMode;
+      const dark: boolean = effective === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      const light: boolean = effective === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
       hilog.info(0x0000, TAG, `publishColorMode mode=${effective}`);
-      if (effective === ConfigurationConstant.ColorMode.COLOR_MODE_DARK) {
-        this.publishCmd('colormode:dark');
-      } else if (effective === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
-        this.publishCmd('colormode:light');
+      if (!dark && !light) {
+        return;
       }
+      this.publishCmd(dark ? 'colormode:dark' : 'colormode:light');
+      this.writeMediaCommand(dark ? 'colormode:dark' : 'colormode:light');
     } catch (e) {
       hilog.warn(0x0000, TAG, `publishColorMode failed: ${(e as BusinessError).message}`);
+    }
+  }
+
+  /** 冷启动补发系统深浅色：主进程命令轮询启动前的写入会被当成「已知」吞掉 */
+  private setupColorModeSync(): void {
+    setTimeout(() => this.publishColorMode(), 1400);
+    setTimeout(() => this.publishColorMode(), 3000);
+  }
+
+  /**
+   * 「启动时最小化到托盘」：由主进程在设置变更 / 启动时把状态写进
+   * `start-minimized.flag`（同一应用沙箱，和 mc-command.json 同目录）。
+   *
+   * 为什么必须在壳层做：Electron 的主窗口是 `show:false` 创建的，主进程
+   * 在页面挂载后调 `BrowserWindow.hide()` 对「本来就没 show 过」的窗口是
+   * 空操作，壳层收不到任何隐藏请求，ArkTS 窗口就一直留在桌面上 —— 而它
+   * 里面只有一个还没绘制的 XComponent，表现就是「系统界面白屏，点状态栏
+   * 图标才出现内容」。
+   */
+  private readStartMinimized(): boolean {
+    const dir: string = this.getCommandDir();
+    try {
+      const file: string = `${dir}/start-minimized.flag`;
+      if (fs.accessSync(file)) {
+        return fs.readTextSync(file).trim() === '1';
+      }
+    } catch (e) {
+      hilog.warn(0x0000, TAG, `read start-minimized flag failed: ${(e as BusinessError).message}`);
+    }
+    // 兜底：直接读主进程的设置存储（kv["main:settings"]），覆盖「装完新包还没写过
+    // 标记文件」的情况，避免用户已经打开过该开关却仍被白屏窗口挡住。
+    try {
+      const db: string = `${dir}/echomusic.sqlite.json`;
+      if (fs.accessSync(db)) {
+        const root = JSON.parse(fs.readTextSync(db)) as StartMinimizedDb;
+        const text: string | undefined = root.kv?.['main:settings'];
+        if (text !== undefined && text.length > 0) {
+          const settings = JSON.parse(text) as StartMinimizedSettings;
+          return settings.startMinimized === true;
+        }
+      }
+    } catch (e) {
+      hilog.warn(0x0000, TAG, `read start-minimized from settings db failed: ${(e as BusinessError).message}`);
+    }
+    return false;
+  }
+
+  /** 主窗口创建后按需收起；状态栏 item 可能还没注册完，失败就退避重试 */
+  private applyStartMinimized(windowStage: window.WindowStage, attempt: number = 0): void {
+    if (!this.startHiddenWanted) {
+      return;
+    }
+    try {
+      // 收起前先把窗口底色改成主题色：hideAbility 是异步的，这几十毫秒里
+      // 若底色还是启动默认的白色，用户会看到一下白闪。
+      // 注意：窗口刚创建时 setWindowBackgroundColor 可能同步抛
+      // 「This window state is abnormal」，不能让它中断后面的 hideAbility。
+      if (attempt === 0) {
+        try {
+          const dark: boolean =
+            this.context.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+          windowStage.getMainWindowSync().setWindowBackgroundColor(dark ? '#26262a' : '#f5f5f7');
+        } catch (e) {
+          hilog.warn(0x0000, TAG,
+            `set start background failed: ${(e as BusinessError).message}`);
+        }
+      }
+      // 状态栏 item 未就绪时 hideAbility 返回 16000067，最多等 ~6s
+      this.context.hideAbility()
+        .then(() => {
+          this.startHiddenApplied = true;
+          hilog.info(0x0000, TAG, `start minimized: window hidden (attempt ${attempt})`);
+        })
+        .catch((err: BusinessError) => {
+          if (!this.startHiddenWanted) {
+            return;
+          }
+          if (attempt < 20) {
+            setTimeout(() => this.applyStartMinimized(windowStage, attempt + 1), 300);
+            return;
+          }
+          // 兜底：Window 没有 hide()，只能最小化，至少不让白屏盖住桌面
+          hilog.warn(0x0000, TAG,
+            `hideAbility gave up: ${err.code} ${err.message}, fallback to minimize`);
+          try {
+            windowStage.getMainWindowSync().minimize()
+              .then(() => {
+                this.startHiddenApplied = true;
+              })
+              .catch((hideErr: BusinessError) =>
+                hilog.error(0x0000, TAG,
+                  `start minimized minimize failed: ${hideErr.code} ${hideErr.message}`));
+          } catch (e) {
+            hilog.error(0x0000, TAG,
+              `start minimized minimize threw: ${(e as BusinessError).message}`);
+          }
+        });
+    } catch (e) {
+      hilog.warn(0x0000, TAG,
+        `applyStartMinimized attempt ${attempt} threw: ${(e as BusinessError).message}`);
+      if (this.startHiddenWanted && attempt < 20) {
+        setTimeout(() => this.applyStartMinimized(windowStage, attempt + 1), 300);
+      }
     }
   }
 
@@ -342,8 +564,8 @@ export default class EntryAbility extends WebAbility {
       // 就绪，不就绪则 2s × 3 次延迟重试。该探针为 API 26 新增，API 23 的 d.ts 无此声明，
       // 故改为「直接下发 + 失败重试」：同样的 2s × 3 次重试挪到 addToStatusBar 的错误回调
       // （scheduleTraySetupRetry），语义一致且不依赖新接口。
-      const white = await this.loadPixelMap('statusbar_icon_white.png');
-      const black = await this.loadPixelMap('statusbar_icon_black.png');
+      const white = await this.loadPixelMap('statusbar_icon_white.png', this.trayIconHighRes);
+      const black = await this.loadPixelMap('statusbar_icon_black.png', this.trayIconHighRes);
       const item: statusBarManager.StatusBarItem = {
         icons: { white: white, black: black },
         // abilityName 传空串：左键点击不走扩展弹窗，由 statusBarIconClick 事件处理
@@ -361,6 +583,14 @@ export default class EntryAbility extends WebAbility {
       statusBarManager.addToStatusBar(this.context, item, (err) => {
         if (err) {
           hilog.error(0x0000, TAG, `addToStatusBar failed: code=${err.code} msg=${err.message}`);
+          // 1010710001 = PixelMap 超出系统上限；401 = 参数不合法（同样常见于图标）。
+          // 先确认不是「高清图标」导致，退回官方推荐的 24vp 再试一次。
+          if (this.trayIconHighRes && (err.code === 1010710001 || err.code === 401)) {
+            this.trayIconHighRes = false;
+            hilog.warn(0x0000, TAG, 'high-res tray icon rejected, fall back to 24x24');
+            this.setupStatusBarIcon();
+            return;
+          }
           // 冷启动过早调用时系统能力可能尚未就绪（原实现靠 isStatusBarCapabilitySupported
           // 探针识别，该探针 API 23 无声明）→ 延迟重试，最多 3 次
           this.scheduleTraySetupRetry();
@@ -374,6 +604,15 @@ export default class EntryAbility extends WebAbility {
 
       // 左键点击图标 → 显示主窗口
       statusBarManager.on('statusBarIconClick', () => {
+        // 「启动时最小化到托盘」：窗口是壳层自己收起的（Electron 侧仍在 show:false
+        // 状态，不会替我们 show），必须在这里直接 showAbility，否则点图标没反应。
+        if (this.startHiddenApplied) {
+          this.startHiddenApplied = false;
+          this.context.showAbility()
+            .then(() => hilog.info(0x0000, TAG, 'start-minimized window shown by status bar click'))
+            .catch((err: BusinessError) =>
+              hilog.error(0x0000, TAG, `showAbility on status bar click failed: ${err.code} ${err.message}`));
+        }
         this.publishCmd('show');
       });
       // 右键菜单点击 → 按菜单码分发
@@ -510,12 +749,25 @@ export default class EntryAbility extends WebAbility {
     }
   }
 
-  /** 从 rawfile 加载状态栏图标 PixelMap */
-  private async loadPixelMap(name: string): Promise<image.PixelMap> {
+  /**
+   * 从 rawfile 加载状态栏图标 PixelMap。
+   *
+   * 图标源图是 96×96（抗锯齿）。官方要求的是 24vp × 24vp，所以用
+   * `fitDensity: 640`（96px ÷ 24vp × 160）让系统按 24vp 绘制，边缘保留
+   * 抗锯齿效果而不是被硬放大成马赛克。旧版 24×24 PNG 走原路径。
+   */
+  private async loadPixelMap(name: string, highRes: boolean = true): Promise<image.PixelMap> {
     const mgr = this.context.resourceManager;
     const content = await mgr.getRawFileContent(name);
     const source = image.createImageSource(content.buffer as ArrayBuffer);
-    const pixelMap = await source.createPixelMap();
+    let pixelMap: image.PixelMap;
+    if (highRes) {
+      const options: image.DecodingOptions = { fitDensity: 640 };
+      pixelMap = await source.createPixelMap(options);
+    } else {
+      const options: image.DecodingOptions = { desiredSize: { width: 24, height: 24 } };
+      pixelMap = await source.createPixelMap(options);
+    }
     await source.release();
     return pixelMap;
   }
@@ -1413,9 +1665,13 @@ export default class EntryAbility extends WebAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage) {
     super.onWindowStageCreate(windowStage);
+    // 设置项「启动时最小化到托盘」：在窗口刚创建时就把主窗口收进状态栏，
+    // 否则桌面上会留下一个只有白色 XComponent 的空窗口。
+    this.applyStartMinimized(windowStage);
   }
 
   onWindowStageDestroy() {
+    this.startHiddenApplied = false;
     super.onWindowStageDestroy();
   }
 
@@ -1424,6 +1680,18 @@ export default class EntryAbility extends WebAbility {
    * 不等去抖，立即落盘长时任务目标态；若仍在播放而长时任务未申请
    * （状态事件异常丢失），此处补申请。
    */
+  /** 从系统设置「应用启动管理」页返回时，刷新用户刚改过的自启状态。 */
+  onForeground() {
+    super.onForeground();
+    // 用户从桌面图标把「启动时最小化」收起的窗口重新拉起来：系统已把它带到前台，
+    // 这里只清状态，避免下一次点状态栏图标时又重复 showAbility。
+    if (this.startHiddenApplied) {
+      this.startHiddenApplied = false;
+      hilog.info(0x0000, TAG, 'start-minimized window restored from launcher');
+    }
+    this.syncAutoStartupStatus();
+  }
+
   onBackground() {
     super.onBackground();
     this.flushContinuousTaskSync();

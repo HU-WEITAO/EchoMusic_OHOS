@@ -5,56 +5,24 @@
       "value": "page from package"
     },
     {
-      "name": "button_ok",
-      "value": "ok"
+      "name": "reason",
+      "value": "Geolocation requires user_grant permission"
     },
     {
-      "name": "button_cancel",
-      "value": "cancel"
+      "name": "access_bluetooth",
+      "value": "Used to access bluetooth"
     },
     {
-      "name": "camera",
-      "value": "Camera requires user_grant permission"
+      "name": "reason_print",
+      "value": "Print requires user_grant permission"
     },
     {
       "name": "microphone",
       "value": "Microphone requires user_grant permission"
     },
     {
-      "name": "access_pasteboard",
-      "value": "Pasteboard requires user_grant permission"
-    },
-    {
-      "name": "location",
-      "value": "Geolocation requires user_grant permission"
-    },
-    {
-      "name": "distributed_datasync",
-      "value": "distributed_datasync requires user_grant permission"
-    },
-    {
-      "name": "download_dir",
-      "value": "Download requires user_grant permission"
-    },
-    {
-      "name": "documents_dir",
-      "value": "Documents requires user_grant permission"
-    },
-    {
-      "name": "desktop_dir",
-      "value": "Desktop requires user_grant permission"
-    },
-    {
-      "name": "upload_default_type_description",
-      "value": "Custom file"
-    },
-    {
-      "name": "upload_all_file_description",
-      "value": "all file(*.*)"
-    },
-    {
-      "name": "access_bluetooth",
-      "value": "Used to access bluetooth"
+      "name": "camera",
+      "value": "Camera requires user_grant permission"
     },
     {
       "name": "print_title",
@@ -69,8 +37,24 @@
       "value": "OK"
     },
     {
-      "name": "screen_capture",
-      "value": "Screen Capture requires user_grant permission"
+      "name": "access_pasteboard",
+      "value": "Pasteboard requires user_grant permission"
+    },
+    {
+      "name": "distributed_datasync",
+      "value": "distributed_datasync requires user_grant permission"
+    },
+    {
+      "name": "upload_default_type_description",
+      "value": "Custom file"
+    },
+    {
+      "name": "upload_all_file_description",
+      "value": "all file(*.*)"
+    },
+    {
+      "name": "screenshot",
+      "value": "Screenshot requires user_grant permission"
     },
     {
       "name": "pasteBoard_dialog_title",
@@ -86,7 +70,7 @@
     },
     {
       "name": "screenshot_dialog_content",
-      "value": "You have disabled the screenshoot access permission. Go to Settings > Privacy & security > Screenshot and enable the screenshot access permission for label"
+      "value": "You have disabled the screenshot access permission. Go to Settings > Privacy & security > Screenshot and enable the screenshot access permission for label"
     },
     {
       "name": "dialog_confirm_button",

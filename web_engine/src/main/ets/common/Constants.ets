@@ -31,63 +31,60 @@ export enum WebStatus {
   kDestroy,
 }
 
-// Values must stay in sync with CommandType in
-// ohos/adapter/browser/browser_adapter.h.
+// Values must stay in sync with CommandType in browser_adapter.h.
 export enum CommandType {
-  kNewWindow = 0,
-  kNewWebContent = 1,
-  kNewWidget = 2,
-  kGetWidget = 3,
-  kGetLastActiveWidget = 4,
-  kOpenURL = 5,
-  kAppQuit = 6,
-  kAppExit = 7,
-  kSecondInstance = 8,
+  kNewWindow,
+  kNewWebContent,
+  kNewWidget,
+  kGetWidget,
+  kGetNextWidgetId,
+  kGetLastActiveWidget,
+  kOpenURL,
+  kAppExit,
+  kSecondInstance,
   // Cross-device continuation (handoff). Must stay in sync with the native
   // CommandType enum in ohos/adapter/browser/browser_adapter.h.
-  kSaveContinue = 9,
-  kRestoreContinueData = 10,
-  kRestoreContinueFile = 11,
-  kTrayQuitRequest = 12,
-};
+  kSaveContinue,
+  kRestoreContinueData,
+  kRestoreContinueFile,
+  kTrayQuitRequest,
+}
+
+// From the setWindowDecorHeight interface description in @ohos.window.ts
+export enum kTitleBarHeightVP{
+  kDefault = 37,
+  kMinimum = 37,
+  kMaximum = 112
+}
 
 /**
- * 平板「真全沉浸」总开关（默认 true）。
+ * 平板隐藏系统原生窗口三键总开关（默认 true）。
  *
- * true ：平板常规（全屏）模式下**直接隐藏状态栏与小横条**，原生内容铺满整屏。
- * false：回到旧行为 —— 保留小横条，并由应用按窗口像素取色、在系统栏位置铺两条
- *        假色条（旧实现 web_engine/src/main/ets/utils/ImmersiveColorSampler.ets，
- *        每 400ms 截一张整窗口位图做采样，3120×2080 下每次 24.8MB 的分配 + GPU
- *        回读，只为把两条窄带涂成"看起来像页面背景"的颜色；已整体删除，
- *        备份见 EchoMusic_OHOS-backups/*.bak-before-hidesysbar-*）。
+ * 背景：本应用在鸿蒙上是 frame = false / hideTitleBar = true，标题栏由前端
+ * WindowControls 自绘（迷你窗 / 全屏 / 最小化 / 最大化 / 关闭 + 更多）。
+ * 平板进入自由多窗后，系统会在窗口右上角再画一组原生「最大化 / 最小化 / 关闭」
+ * 三键，两组按钮叠在同一位置。
  *
- * ★ 开关只有这一个：WebAbility（内容边界）与 WebBaseAbility（系统栏显隐）
- *   都读它，两边必须一致 —— 所以放在共享常量里，不要各自定义一份。
- */
-export const PAD_IMMERSIVE_HIDE_SYSTEM_BAR: boolean = true;
-
-/**
- * 平板「隐藏系统窗口三键」总开关（默认 true）。
+ * 1.3.0 曾用 PAD_HIDE_SYSTEM_CAPTION_BUTTONS 对所有平板无条件关三键；1.4.0
+ * 以 Electron 40 官方 ohos_hap 为基底迁移后该策略丢失，且新版把三键开关绑在
+ * ContextAdapter.isPadNormalModel() 上 —— 这个状态依赖 observer 异步更新，
+ * 窗口创建时恒为默认 false，导致分支进不去、三键保持系统默认可见。
  *
- * 背景：本应用在鸿蒙上是 `frame = false` + `titleBarStyle: 'hidden'` —— 窗口标题栏
- * **由应用自己画**（前端 Vue 的 WindowControls 组件，含最小化 / 关闭 / 全屏按钮，
- * 见 dist/assets/WindowControls-*.js），原生侧 hideTitleBar 因此为 true。
+ * ★ 判据只保留两条，与 1.3.0 已验证的做法完全一致：
+ *     deviceInfo.deviceType === 'tablet'
+ *     && hideTitleBar === true（应用自绘标题栏）
+ *   不要再加 window_pcmode_switch_status / isSystemModePc 之类的系统设置键判断：
+ *   23 节初版就是这么写的，实机验证发现新版 ROM 上这些键取值不满足，导致
+ *   策略与运行期拦截闸同时静默失效、三键仍然显示。平板常规全屏本来就不画
+ *   三键，所以"平板全形态隐藏"与用户要的"去掉自由多窗三键"实际效果相同；
+ *   2in1 / PC / phone 一律保持官方原逻辑。
  *
- * 但 `setWindowDecorVisible(false)` 只隐藏标题栏本体，**右上角的"窗口三键"
- * （最大化/还原、最小化、关闭）默认仍然显示**（系统的设计意图：隐藏装饰栏是为了
- * 让页面铺到标题栏区域，三键保留给用户操作窗口）。结果就是系统三键压在应用自绘
- * 标题栏的右上角，看起来像"多了一层按钮"。
+ * 执行见 WebAbility.applySystemCaptionButtonPolicy()：窗口创建 / 模式 observer /
+ * observer 注册完成 / 形态变化 / WINDOW_SHOWN / 三键 rect 变化时兜底，
+ * 外加 400ms·1500ms·3500ms 三次延迟补压（Electron 40 在开窗后才由 Chromium
+ * 下发 frame preference，可能重新打开三键）；AppWindowAdapter 的运行期
+ * 第二道闸拦截前端 SetWindowButtonVisibility(true) / setUseNativeFrame(true)。
  *
- * 前端 WindowControls 在 openharmony 上是**无条件渲染**最小化/关闭按钮的
- * （源码里 `platform === 'openharmony'` 时该显示条件恒为 true），可见它本来就假定
- * "系统不画三键"。所以这里必须把系统三键关掉，否则两套按钮必然重叠。
- *
- * 为什么 PC 上没这个毛病：PC/2in1 的 deviceMode 是 kFreeWindowsMode，
- * 会走 `onWindowStageCreate` 里 `isNormalWindowMode() === false` 那条分支，
- * 本来就会调 `setWindowTitleButtonVisible(false, false, false)`；而**平板的
- * deviceMode 恒为 kNormalWindowMode**（见 DeviceInfoAdapter.getDeviceModeFromSystem
- * 的第一个 return），那条分支永远进不去，三键就一直保持默认可见。
- *
- * 置 false 可回退到"由系统画三键"的旧观感（代价是与应用自绘按钮重叠）。
+ * 置 false 可回退到「系统画三键」的旧观感（代价是与自绘标题栏按钮重叠）。
  */
 export const PAD_HIDE_SYSTEM_CAPTION_BUTTONS: boolean = true;

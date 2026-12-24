@@ -2,59 +2,45 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import AbilityConstant from '@ohos.app.ability.AbilityConstant';
-import CheckEmptyUtils from '../utils/CheckEmptyUtils';
-import Inject from '../common/InjectModule';
 import LogUtil from '../utils/LogUtil';
 import window from '@ohos.window';
 import Want from '@ohos.app.ability.Want';
-import { AbilityManager } from '../common/AbilityManager';
-import { AppLifecycleAdapter } from '../adapter/AppLifecycleAdapter';
-import { BrowserCloseResponse, CaptionButtonRect, WindowBound, WindowLimits, IWebAppInfo } from '../interface/CommonInterface';
-import { BusinessError, deviceInfo, settings } from '@kit.BasicServicesKit';
-import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import { ContextAdapter } from '../adapter/ContextAdapter';
-import { CommandType, ConfigData, WebStatus, PAD_IMMERSIVE_HIDE_SYSTEM_BAR, PAD_HIDE_SYSTEM_CAPTION_BUTTONS } from '../common/Constants';
-import { Configuration } from '@ohos.app.ability.Configuration';
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
+import { AppWindowAdapter } from '../adapter/AppWindowAdapter';
+import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { DisplayAdapter } from  '../adapter/DisplayAdapter';
 import { NativeThemeAdapter } from '../adapter/NativeThemeAdapter';
-import { PermissionManagerAdapter } from '../adapter/PermissionManagerAdapter';
-import { WindowStyle, IStyleData, IUpdateStyle } from '../common/WindowStyle';
+import { AbilityManager } from '../common/AbilityManager';
+import { Configuration } from '@ohos.app.ability.Configuration';
+import Inject from '../common/InjectModule';
+import { AdapterType, CaptionButtonRect, WindowBound, WinLimits, WindowStatus } from '../interface/CommonInterface';
+import CheckEmptyUtils from '../utils/CheckEmptyUtils';
 import { WebBaseAbility } from './WebBaseAbility';
+import { WindowStyle, IStyleData, IUpdateStyle } from '../common/WindowStyle';
+import { CommandType, ConfigData, PAD_HIDE_SYSTEM_CAPTION_BUTTONS } from '../common/Constants';
+import { PermissionManagerAdapter } from '../adapter/PermissionManagerAdapter';
+import { ConfigurationConstant } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import lazy { GlobalThisHelper } from '../utils/GlobalThisHelper';
-import { image } from '@kit.ImageKit';
-import { kvManager, KVStoreInterface } from '../utils/KVStore';
-import { WindowVisibility } from '../utils/WindowVisibility';
+import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 
 const TAG: string = 'WebAbility';
 
-// 平板「真全沉浸」总开关见 common/Constants.ets 的 PAD_IMMERSIVE_HIDE_SYSTEM_BAR
-// （WebBaseAbility 的"系统栏显隐"与这里的"内容边界"必须读同一个值）。
+interface SecondInstancePayload {
+  argv: string[];
+  workingDirectory: string;
+  additionalData?: Object;
+}
 
 export class WebAbility extends WebBaseAbility {
   private static WINDOW_CLOSE: number = 1000;
-  private static SLEEP_INTERVAL_MS = 10;
-  private static MAXIMUM_NUM_OF_SLEEP_CYCLES = 250;
   private abilityManager: AbilityManager | undefined = undefined;
   private displayAdapter : DisplayAdapter | undefined = undefined;
   private nativeThemeAdapter: NativeThemeAdapter | undefined = undefined;
   private contextAdapter: ContextAdapter | undefined = undefined;
-  private deviceInfoAdapter: DeviceInfoAdapter | undefined = undefined;
-  private appLifecycleAdapter: AppLifecycleAdapter | undefined = undefined;
-  /** 平板常规模式下的页面 LocalStorage（同步 statusBarHeight / navIndicatorHeight 给 ArkUI 避让） */
-  private padStorage: LocalStorage | undefined = undefined;
-  /**
-   * 常规（全屏）模式下窗口几何由系统掌管，启动/显示动画期间 windowSizeChange /
-   * windowRectChange 会**逐帧**触发，每一帧都把内容边界推给原生侧，原生侧随之重排
-   * —— 观感就是「启动过程极其抖动、页面点不动」（模拟器没有窗口入场动画，所以正常）。
-   * 这里在动画窗口期内把这两路推送压住，等尺寸稳定后再补推一次最终值。
-   */
-  private normalBoundSettled: boolean = false;
-  private normalSettleTimer: number = -1;
-  /** 等窗口入场动画收尾的时长（ms） */
-  private static NORMAL_BOUND_SETTLE_MS: number = 700;
+  private createElectronWindowForExternalInstance: boolean = false;
+  private restoreHiddenWindowForExternalRelaunch: boolean = false;
 
   onConfigurationUpdate(config: Configuration) {
     if (config.colorMode !== undefined) {
@@ -67,64 +53,36 @@ export class WebAbility extends WebBaseAbility {
     }
   }
 
-  private async getWebappInfo() : Promise<IWebAppInfo | undefined> {
-    const appIdPrefix: string = "--app-id=";
-    let key = this.appId.startsWith(appIdPrefix) ? this.appId.substring(appIdPrefix.length) : this.appId;
-    const kvStore: KVStoreInterface | undefined = await kvManager.getKVStore('webapp');
-    const webappInfo: string | undefined = await kvStore?.getData(key);
-    if (!webappInfo) {
-      return Promise.resolve(undefined);
-    }
-    return Promise.resolve(JSON.parse(webappInfo));
-  }
-
-  private async updateWebAppIcon() {
-    const webAppInfo = await this.getWebappInfo();
-    const icon = webAppInfo?.icon;
-    const label = webAppInfo?.label;
-    const openAsWindow = webAppInfo?.openAsWindow;
-
-    if (icon && label && openAsWindow) {
-      const imageSource = image.createImageSource(icon);
-      if (!imageSource) {
-        LogUtil.error(TAG, 'imageSource invaild');
-        return;
-      }
-
-      try {
-        const pixelMap: image.PixelMap = await imageSource.createPixelMap();
-        await this.context.setAbilityInstanceInfo(label, pixelMap);
-      } catch (err) {
-        LogUtil.error(TAG, `setAbilityInstanceInfo failed, code is ${err.code}, message is ${err.message}`);
-      }
-    }
-  }
-
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam) {
     LogUtil.info(TAG, '[ohoswindow] in WebAbility onCreate.');
     super.onCreate(want, launchParam);
-    kvManager.init(this.context);
-    this.updateWebAppIcon();
+    this.contextAdapter = Inject.get(ContextAdapter);
+    const hiddenWindowId = this.contextAdapter.getHiddenWindowId();
+    if (this.electronManagedWindow) {
+      this.contextAdapter.clearHiddenWindowId(this.xcomponentId);
+    }
+    this.restoreHiddenWindowForExternalRelaunch =
+      GlobalThisHelper.isLaunched() && !this.electronManagedWindow &&
+      this.context.abilityInfo.name === 'EntryAbility' &&
+      hiddenWindowId !== '';
+    if (this.restoreHiddenWindowForExternalRelaunch) {
+      // The visible UIAbility was terminated by BrowserWindow.hide(), but the
+      // BrowserWindow and its ArkUI node are still alive. Reuse the system's
+      // desktop relaunch ability as that window's new host instead of creating
+      // a second placeholder ability and racing it against BrowserWindow.show().
+      this.abilityId = hiddenWindowId;
+      this.xcomponentId = this.abilityId;
+      this.electronManagedWindow = true;
+    }
+    this.createElectronWindowForExternalInstance =
+      GlobalThisHelper.isLaunched() && !this.electronManagedWindow &&
+      !this.restoreHiddenWindowForExternalRelaunch;
+    this.nativeContext.OnAbilityCreated(this.abilityId);
 
     this.abilityManager = Inject.get(AbilityManager);
-    this.displayAdapter = Inject.get(DisplayAdapter);
     this.nativeThemeAdapter = Inject.get(NativeThemeAdapter);
-    this.contextAdapter = Inject.get(ContextAdapter);
 
     Inject.get(PermissionManagerAdapter).initPermissions();
-
-    this.deviceInfoAdapter = Inject.get(DeviceInfoAdapter);
-    // 必须在「本 ability 的第一扇窗口创建之前」把设备窗口模式同步进来：
-    // deviceMode 初值是 kPcMode，若等到 onPadWindowStageCreate（平板分支）才同步，
-    // 启动阶段的 isNormalWindowMode()/isFreeWindowsMode() 全是错的 —— 平板会隐掉
-    // 小横条再显示（抽动）、首帧内容不扣状态栏（错位），PC 则永远判不出自由窗口
-    // 模式、启动尺寸兜底失效（打开铺满）。详见 DeviceInfoAdapter.initWindowMode。
-    this.deviceInfoAdapter.initWindowMode(this.context);
-    this.appLifecycleAdapter = Inject.get(AppLifecycleAdapter);
-    if (this.appLifecycleAdapter?.getWebStatus() === WebStatus.kDestroy) {
-      LogUtil.warn(TAG, 'app already exit and close this window widget_id:' + this.xcomponentId);
-      this.closeWindow();
-    }
   }
 
   // Cross-device continuation restores the window stage via onWindowStageRestore
@@ -148,6 +106,33 @@ export class WebAbility extends WebBaseAbility {
 
     this.abilityManager?.addProxy(this);
 
+    let mainWindow = windowStage.getMainWindowSync();
+    this.nativeContext.OnWindowCreated(this.abilityId, this.originWindowId, this.getWindowName(mainWindow),
+      this.xcomponentId, AdapterType.kAppWindow);
+
+    try {
+      windowStage.on('windowStageEvent', (event) => {
+        if (event === window.WindowStageEventType.ACTIVE) {
+          if (!GlobalThisHelper.isWebappWindow(this.xcomponentId)) {
+            GlobalThisHelper.pushActiveBrowserId(this.xcomponentId);
+          }
+          const widgetId = Number(this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length));
+          if (Inject.getOrCreate(AppWindowAdapter).isHiddenWindow(widgetId)) {
+            // SceneBoard can foreground a hidden/minimized window without onNewWant.
+            LogUtil.info(TAG, '[ohoswindow] restore hidden window on stage activation');
+            this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+              user_data: JSON.stringify({ restoreWindowOnly: true })
+            });
+          }
+        }
+      });
+    } catch (exception) {
+      LogUtil.error(
+        TAG,
+        'Failed to register windowStageEvent callback: ' +
+          JSON.stringify(exception));
+    }
+
     windowStage.getMainWindow((err, data) => {
       if (err.code) {
         LogUtil.error(TAG, 'Failed to obtain the main window: ' + JSON.stringify(err));
@@ -155,26 +140,26 @@ export class WebAbility extends WebBaseAbility {
       }
 
       try {
-        if (deviceInfo.sdkApiVersion >= 20) {
-          data.on('windowStatusDidChange', (status) => {
-            this.notifyWindowStatusChange(status)
-          })
-        } else {
-          data.on('windowStatusChange', (status) => {
-            this.notifyWindowStatusChange(status)
-          })
-        }
+        data.on('windowStatusChange', (status) => {
+          this.nativeContext.OnWindowStatusChange(this.xcomponentId, status);
+          // 进/出自由多窗、最大化、还原时系统可能重建装饰栏并把三键恢复显示，
+          // 每次形态变化都重新压一遍（非自由多窗时内部直接返回）。
+          this.applySystemCaptionButtonPolicy(data);
+          if (status === window.WindowStatusType.MINIMIZE || this.deviceModeChangeEvent === undefined) {
+            return;
+          }
+          LogUtil.info(TAG, 'Send device mode change event, xcomponentId: ' +
+                            this.xcomponentId + ', deviceModeChangeEvent: ' +
+                            this.deviceModeChangeEvent + ', status: ' + status);
+          this.nativeContext.OnDeviceModeChange(this.xcomponentId, this.deviceModeChangeEvent, status);
+          this.setDeviceModeChangeEvent(undefined);
+        })
       } catch (exception) {
         LogUtil.error(TAG,'Failed to listener for window status changes: ' + JSON.stringify(exception));
       }
 
       try {
         data.on('windowSizeChange', (size) => {
-          // 常规（全屏）模式 + 入场动画未收尾：逐帧推送会变成内容抖动，先压住，
-          // 等 scheduleNormalBoundSettle 补推最终值
-          if (this.shouldDeferNormalBoundPush()) {
-            return;
-          }
           const prop = data.getWindowProperties();
           let windowBound: WindowBound = {
             left: prop.windowRect.left + prop.drawableRect.left,
@@ -190,38 +175,13 @@ export class WebAbility extends WebBaseAbility {
 
       try {
         data.on("windowRectChange", (option) => {
-          // 同上：入场动画期间的每帧 rect 推送一律延后到 settle
-          if (this.shouldDeferNormalBoundPush()) {
-            return;
-          }
           const prop = data.getWindowProperties();
           const rect = option.rect;
-          let statusBarHeight = 0;
-          let navIndicatorHeight = 0;
-          if (this.deviceInfoAdapter?.isNormalWindowMode()) {
-            // 真全沉浸（PAD_IMMERSIVE_HIDE_SYSTEM_BAR）下系统栏已隐藏，避让恒为 0：
-            // 不读避让区（读回来是非 0，会把内容白白缩进一块）。
-            if (!PAD_IMMERSIVE_HIDE_SYSTEM_BAR) {
-              statusBarHeight = data.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
-              // 底部小横条（导航指示条）高度，随窗口形态变化
-              try {
-                navIndicatorHeight =
-                  data.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height;
-              } catch (err) {
-                navIndicatorHeight = 0;
-              }
-            }
-            //The current system has a timing issue where the drawableRect lags in updating during mode switching.
-            //Here, when switching to normal mode, the drawableRect is set to 0
-            //to temporarily maintain normal performance until the issue is resolved.
-            prop.drawableRect.height = prop.drawableRect.height + prop.drawableRect.top;
-            prop.drawableRect.top = 0;
-          }
           let windowBound: window.Rect = {
             left: rect.left + prop.drawableRect.left,
-            top: rect.top + prop.drawableRect.top + statusBarHeight,
+            top: rect.top + prop.drawableRect.top,
             width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
-            height: rect.height - prop.drawableRect.left - prop.drawableRect.top - statusBarHeight - navIndicatorHeight,
+            height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
           };
           this.nativeContext.OnWindowRectChange(this.xcomponentId,
             windowBound,
@@ -233,45 +193,17 @@ export class WebAbility extends WebBaseAbility {
 
       try {
         data.on('windowEvent', (type) => {
-          // 把系统的可见性事件喂给 WindowVisibility —— 它是「冗余 show/hide 抑制」的
-          // **唯一权威依据**（这台设备上 Electron 侧 `isVisible()` 显然不可信，否则不会
-          // 每秒去 show 24 次）。SHOWN ⇒ 窗口在屏幕上；HIDDEN ⇒ 不在。
-          // 只有主窗口（xcomponentId === DEFAULT_WINDOW_ID）的事件才算数：副窗口的显隐
-          // 不能污染主窗口的状态。
-          if (this.xcomponentId === ConfigData.DEFAULT_WINDOW_ID) {
-            if (type == window.WindowEventType.WINDOW_SHOWN) {
-              WindowVisibility.noteVisible('windowEvent:SHOWN');
-            } else if (type == window.WindowEventType.WINDOW_HIDDEN) {
-              WindowVisibility.noteHidden('windowEvent:HIDDEN');
-            }
-          }
           if (type == window.WindowEventType.WINDOW_SHOWN) {
-            // 入场/显示动画从这一刻开始：重新计时，动画期间的逐帧推送先压住
-            this.scheduleNormalBoundSettle(data);
-            // 平板常规（全屏）模式：后台重开时必须重新按避让区裁剪原生内容边界。
-            // 走兜底分支会用「窗口顶=屏幕顶」的旧口径推送，导致内容与状态栏/小横条
-            // 避让叠加错位（后台重开严重错位的根因）。
-            let padNormal = false;
-            try {
-              padNormal = deviceInfo.deviceType === 'tablet' &&
-                (this.deviceInfoAdapter?.isNormalWindowMode() ?? false);
-            } catch (err) {
-              padNormal = false;
-            }
-            if (padNormal) {
-              // 后台重开时系统可能重置全屏布局与系统栏显隐，先重设沉浸式再推内容边界
-              this.updateAvoidAreaStatus(false);
-              this.pushPadContentBound(data);
-            } else {
-              const prop = data.getWindowProperties();
-              let windowBound: WindowBound = {
-                left: prop.windowRect.left + prop.drawableRect.left,
-                top: prop.windowRect.top + prop.drawableRect.top,
-                width: prop.windowRect.width - prop.drawableRect.left - prop.drawableRect.left,
-                height: prop.windowRect.height - prop.drawableRect.left - prop.drawableRect.top,
-              };
-              this.nativeContext.OnWindowRectChange(this.xcomponentId, windowBound, 0);
-            }
+            const prop = data.getWindowProperties();
+            let windowBound: WindowBound = {
+              left: prop.windowRect.left + prop.drawableRect.left,
+              top: prop.windowRect.top + prop.drawableRect.top,
+              width: prop.windowRect.width - prop.drawableRect.left - prop.drawableRect.left,
+              height: prop.windowRect.height - prop.drawableRect.left - prop.drawableRect.top,
+            };
+            this.nativeContext.OnWindowRectChange(this.xcomponentId, windowBound, 0);
+            // 窗口显示时系统可能重建装饰栏并把三键恢复，再压一次。
+            this.applySystemCaptionButtonPolicy(data);
           }
           this.nativeContext.OnWindowEvent(this.xcomponentId, type.valueOf());
         });
@@ -281,19 +213,10 @@ export class WebAbility extends WebBaseAbility {
 
       try {
         data.on("windowVisibilityChange", (visible) => {
-          // 同一条可见性的第二路证据（比 windowEvent 更直白：布尔值本身）。
-          // 同样只采信主窗口，避免副窗口的显隐污染主窗口状态。
-          if (this.xcomponentId === ConfigData.DEFAULT_WINDOW_ID) {
-            if (visible) {
-              WindowVisibility.noteVisible('windowVisibilityChange');
-            } else {
-              WindowVisibility.noteHidden('windowVisibilityChange');
-            }
-          }
           this.nativeContext.OnWindowVisibilityChange(this.xcomponentId, visible);
         });
       } catch (exception) {
-        LogUtil.error(TAG, 'Failed to register callback: ' + JSON.stringify(exception));
+       LogUtil.error(TAG, 'Failed to register callback: ' + JSON.stringify(exception));
       }
 
       try {
@@ -312,49 +235,76 @@ export class WebAbility extends WebBaseAbility {
         LogUtil.error(TAG, `register displayIdChange listener fail, xcomponentId:${this.xcomponentId},
                       exception: ${JSON.stringify(exception)}`);
       }
+
+      if (this.initStatus === WindowStatus.MAXIMIZE &&
+        data.getWindowStatus() !== window.WindowStatusType.MAXIMIZE) {
+        data.maximize(window.MaximizePresentation.EXIT_IMMERSIVE).then(() => {
+          LogUtil.warn(TAG,
+            `[ohoswindow] Window starts maximized.`);
+        }).catch((err: BusinessError) => {
+          LogUtil.error(TAG,
+            `[ohoswindow] Window fails to start from {${data.getWindowStatus()}} to maximized. Cause:` +
+            JSON.stringify(err));
+        });
+      } else if (this.initStatus === WindowStatus.FULL_SCREEN &&
+        data.getWindowStatus() !== window.WindowStatusType.FULL_SCREEN) {
+        data.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER).then(() => {
+          LogUtil.warn(TAG,
+            `[ohoswindow] Window starts fullscreen.`);
+        }).catch((err: BusinessError) => {
+          LogUtil.error(TAG,
+            `[ohoswindow] Window fails to start from {${data.getWindowStatus()}} to fullscreen. Cause:` +
+              JSON.stringify(err));
+        });
+      }
+
+      if (deviceInfo.deviceType === "tablet") {
+        try {
+          let isLayoutFullScreen = true;
+          data.setWindowLayoutFullScreen(isLayoutFullScreen)
+            .then(() => {
+              LogUtil.info(TAG, 'Succeeded in setting the window layout to full-screen mode.');
+            })
+            .catch((err: BusinessError) => {
+              LogUtil.error(TAG, 'Failed to set the window layout to full-screen mode. Cause:' + JSON.stringify(err));
+            });
+          let promise = data.setSpecificSystemBarEnabled('status', false);
+          promise.then(() => {
+            LogUtil.info(TAG, 'Succeeded in setting the system bar to be invisible.');
+          }).catch((err: BusinessError) => {
+            LogUtil.error(TAG,
+              `Failed to set the system bar to be invisible. Cause code: ${err.code}, message: ${err.message}`);
+          });
+          let sysBarProps: window.SystemBarProperties = {
+            statusBarColor: '#0000FF00',
+            navigationBarColor: '#0000FF00',
+          };
+          data.setWindowSystemBarProperties(sysBarProps)
+            .then(() => {
+              LogUtil.info(TAG, 'Succeeded in setting the system bar properties.');
+            })
+            .catch((err: BusinessError) => {
+              LogUtil.error(TAG, 'Failed to set the system bar properties. Cause: ' + JSON.stringify(err));
+            });
+        } catch (exception) {
+          LogUtil.error(TAG, 'Failed to set window status on pad onWindowStageCreate');
+        }
+      }
     });
 
-    try {
-      windowStage.on("windowStageEvent", (event) => {
-        // 舞台层的显隐是「整个 ability 被切到后台」最稳的信号（用户按 Home / 切换应用）。
-        // 补上它，主窗口的可见性记录在真实切走时也能及时翻成「不可见」——否则下一次
-        // 「把窗口调出来」会被误判成冗余而丢掉。同样只采信主窗口。
-        if (this.xcomponentId === ConfigData.DEFAULT_WINDOW_ID) {
-          if (event === window.WindowStageEventType.SHOWN) {
-            WindowVisibility.noteVisible('windowStageEvent:SHOWN');
-          } else if (event === window.WindowStageEventType.HIDDEN) {
-            WindowVisibility.noteHidden('windowStageEvent:HIDDEN');
-          }
-        }
-        if (event === window.WindowStageEventType.ACTIVE) {
-          if (!GlobalThisHelper.isWebappWindow(this.xcomponentId)) {
-            GlobalThisHelper.pushActiveBrowserId(this.xcomponentId);
-          }
-        }
-        LogUtil.info(TAG, `windowStageEvent: ${event}`);
-      });
-    } catch (exception) {
-      LogUtil.error(TAG, 'Failed to register windowStageEvent callback: ' + JSON.stringify(exception));
-    }
-
-    this.getWebappInfo()
-      .then((info) => {
-        if (info?.openAsWindow) {
-          GlobalThisHelper.addWindowTypeRec(this.xcomponentId, this.appId);
-        }
-      });
-
-    const para: Record<string, Object | string[] | IUpdateStyle> = {
+    const para: Record<string, Object | string[] | IUpdateStyle | boolean> = {
+      'abilityId': this.abilityId,
+      'originWindowId': this.originWindowId,
       'xcomponentId': this.xcomponentId,
       'startUri': this.startUri,
+      'appId': this.appId,
       'cmdArgs': this.cmdArgs,
+      'restoreHiddenWindowForExternalRelaunch': this.restoreHiddenWindowForExternalRelaunch,
+      'window': windowStage.getMainWindowSync(),
       'updateStyle': {
         'registerUpdateStyleFunction': WindowStyle.registerUpdateStyleFunction,
         'removeUpdateStyleFunction': WindowStyle.removeUpdateStyleFunction
-      },
-      'window': windowStage.getMainWindowSync(),
-      'useDarkMode': this.needDarkMode(),
-      'appId': this.appId,
+      }
     };
     let storage: LocalStorage = new LocalStorage(para);
     windowStage.loadContent(this.getContentPath(), storage, (err, data) => {
@@ -364,25 +314,9 @@ export class WebAbility extends WebBaseAbility {
       }
 
       let window: window.Window = windowStage.getMainWindowSync();
-
-      let isPCStatus = settings.getValueSync(this.context, 'isSystemModePc', '', settings.domainName.USER_PROPERTY);
-      LogUtil.info(TAG, `deviceType: ${deviceInfo.deviceType}, isSystemModePc: ${isPCStatus},` +
-        ` windowMode: ${this.deviceInfoAdapter?.isNormalWindowMode() ? 'normal(fullscreen)' : 'free-window'}`);
-      if (deviceInfo.deviceType === 'tablet' && isPCStatus !== 'true') {
-        this.onPadWindowStageCreate(window, storage);
-      }
-      // 若 WINDOW_SHOWN 迟迟不来，也要有一次 settle 兜底，避免逐帧推送被永久压住
-      this.scheduleNormalBoundSettle(window);
-
       // hide title bar
       window.setWindowDecorVisible(!this.hideTitleBar);
-
-      if (this.useDarkMode && deviceInfo.deviceType === '2in1') {
-        let buttonStyle: window.DecorButtonStyle = {
-          colorMode: ConfigurationConstant.ColorMode.COLOR_MODE_DARK
-        };
-        window.setDecorButtonStyle(buttonStyle);
-      } else if (this.useDarkMode) {
+      if (this.useDarkMode) {
         this.setDarkModeButton(window);
       }
       this.maximizable = this.maximizable && !this.hideTitleBar;
@@ -394,39 +328,55 @@ export class WebAbility extends WebBaseAbility {
       }).catch((err: BusinessError) => {
         LogUtil.error(TAG, `Failed to set initial window focusable. Cause: ${JSON.stringify(err)}`);
       });
-      if (this.deviceInfoAdapter?.isNormalWindowMode() === false) {
+
+      let isPCStatus = settings.getValueSync(this.context, 'isSystemModePc', '', settings.domainName.USER_PROPERTY);
+      if (deviceInfo.deviceType === 'tablet' && isPCStatus !== 'true') {
+        this.onPadWindowStageCreate(window, storage);
+      }
+
+      if (this.contextAdapter?.isPadNormalModel() === false) {
         window.setWindowTitleButtonVisible(this.maximizable, this.minimizable, this.closable);
-        window.setWindowTitleMoveEnabled(!this.hideTitleBar);
-        windowStage.setWindowModal(this.isModal);
-        if (this.isPanel)
-          window.setTitleAndDockHoverShown(false, false);
+        try {
+          window.setWindowTitleMoveEnabled(!this.hideTitleBar);
+          windowStage.setWindowModal(this.isModal);
+          if (this.isPanel)
+            window.setTitleAndDockHoverShown(false, false);
+        } catch (exception) {
+          LogUtil.error(TAG, 'Failed to set window title move/modal capability: ' + JSON.stringify(exception));
+        }
       } else {
         LogUtil.info(TAG, 'tablet free multi-window model is disabled');
       }
 
-      // ★ 平板：关掉系统的"窗口三键"（最大化/还原、最小化、关闭）。
-      //   本应用是应用自绘标题栏（hideTitleBar = true），前端 WindowControls 在
-      //   openharmony 上无条件渲染最小化/关闭按钮；系统若同时画三键，两者就叠在
-      //   一起 —— 用户看到的就是"右上角多了一层按钮"。
-      //   上面的 isNormalWindowMode() 分支在 PC 上已经关过了，但**平板的 deviceMode
-      //   恒为 kNormalWindowMode**，永远进不去那条分支，所以这里单独兜一层。
-      //   详见 common/Constants.ets 的 PAD_HIDE_SYSTEM_CAPTION_BUTTONS。
+      // 平板：系统三键会压在应用自绘标题栏右上角，这里统一关掉。
+      // 上面的 isPadNormalModel() 分支依赖 observer 异步状态，冷启动可能进不去，
+      // 所以必须独立再压一次；策略本身不再依赖任何模式判据，其余形态内部直接返回。
       this.applySystemCaptionButtonPolicy(window);
 
       // window title button rect change callback must registered after loadContent/setUIContent
       try {
         window.on("windowTitleButtonRectChange", (titleButtonRect) => {
-          let uiContext = window.getUIContext();
           let rect: CaptionButtonRect = {
-            right: uiContext.vp2px(titleButtonRect.right),
-            top: uiContext.vp2px(titleButtonRect.top),
-            width: uiContext.vp2px(titleButtonRect.width),
-            height: uiContext.vp2px(titleButtonRect.height)
+            right: vp2px(titleButtonRect.right),
+            top: vp2px(titleButtonRect.top),
+            width: vp2px(titleButtonRect.width),
+            height: vp2px(titleButtonRect.height)
           };
           if ((!this.maximizable && !this.minimizable && !this.closable) || !this.hideTitleBar) {
             rect = { right: 0, top: 0, width: 0, height: 0 };
           }
           this.nativeContext.OnCaptionButtonRectChange(this.xcomponentId, rect);
+          // 兜底：无论系统在哪个时机重新画出三键（rect 非零），立即再压一次。
+          // 隐藏后 rect 会归零，条件不再成立，不会形成回调循环。
+          if (PAD_HIDE_SYSTEM_CAPTION_BUTTONS && this.hideTitleBar &&
+              deviceInfo.deviceType === 'tablet' &&
+              (titleButtonRect.width > 0 || titleButtonRect.height > 0)) {
+            try {
+              window.setWindowTitleButtonVisible(false, false, false);
+            } catch (exception) {
+              LogUtil.warn(TAG, 'pad policy: re-assert caption buttons failed: ' + JSON.stringify(exception));
+            }
+          }
         });
       } catch (exception) {
         LogUtil.error(TAG, 'Failed to register window title button change callback: ' + JSON.stringify(exception));
@@ -436,90 +386,64 @@ export class WebAbility extends WebBaseAbility {
         this.nativeContext.RegisterWindowEventFilter(window.getWindowProperties().id);
       }
 
-      // display brightness observer
-      if (deviceInfo.sdkApiVersion >= 22) {
-        const context: Context = getContext(this);
+      if(deviceInfo.deviceType == 'tablet') {
+        // UIAbility 自带 context，替代已废弃的全局 getContext()。
+        const context: Context = this.context;
         let res: boolean = settings.registerKeyObserver(context,
-          settings.display.SCREEN_BRIGHTNESS_STATUS, settings.domainName.DEVICE_SHARED, () => {
-            let value: string = settings.getValueSync(context, settings.display.SCREEN_BRIGHTNESS_STATUS, '10');
-            this.nativeContext.UpdateDisplayBrightnessCB(value);
-          });
+          'window_pcmode_switch_status', settings.domainName.USER_PROPERTY, () => {
+          this.contextAdapter?.updateWindowPcmodeSwitchStatus(context);
+          // 用户从「平板常规」切进/切出自由多窗时立即重判三键显隐。
+          this.applySystemCaptionButtonPolicy(window);
+        });
+        LogUtil.info(TAG, 'register window_pcmode_switch_status,res:' + res + ',xcomponentId:' + this.xcomponentId);
+        if (res) {
+          this.contextAdapter?.updateWindowPcmodeSwitchStatus(context);
+        }
+        // observer 注册完成后再压一次：覆盖构造阶段系统设置读取失败的冷启动场景。
+        this.applySystemCaptionButtonPolicy(window);
       }
 
-      try {
-        window.on('displayIdChange', (displayId) => {
-          this.nativeContext.OnWindowDisplayIdChange(this.xcomponentId, displayId);
-        });
-      } catch (exception) {
-        LogUtil.info(TAG, `register displayIdChange listener fail, xcomponentId:${this.xcomponentId},
-                      exception: ${JSON.stringify(exception)}`);
+      // Electron 40 适配层在开窗之后才由 Chromium 下发 frame preference
+      // （WebBaseAbility 注释："Keep the window undecorated until Chromium
+      // supplies its frame preference"），这条异步路径可能重新打开系统三键。
+      // 三次延迟补压覆盖该时序；判据不满足时策略内部直接返回，无副作用。
+      const captionDelays: number[] = [400, 1500, 3500];
+      for (let i = 0; i < captionDelays.length; i++) {
+        setTimeout(() => {
+          try {
+            this.applySystemCaptionButtonPolicy(windowStage.getMainWindowSync());
+          } catch (exception) {
+            LogUtil.warn(TAG, 'pad policy: delayed re-assert skipped: ' + JSON.stringify(exception));
+          }
+        }, captionDelays[i]);
       }
 
       try {
         if (this.xcomponentId === ConfigData.DEFAULT_WINDOW_ID) {
-          let windowLimits = this.getWindow()?.getWindowLimits();
+          let windowLimits: window.WindowLimits | undefined = this.getWindow()?.getWindowLimits();
           let uiContext = window.getUIContext();
-          let limits: WindowLimits = {
-            maxHeight: Math.ceil(uiContext.px2vp(windowLimits?.maxHeight ?? 0)),
-            maxWidth: Math.ceil(uiContext.px2vp(windowLimits?.maxWidth ?? 0)),
-            minHeight: Math.ceil(uiContext.px2vp(windowLimits?.minHeight ?? 0)),
-            minWidth: Math.ceil(uiContext.px2vp(windowLimits?.minWidth ?? 0))
+          let limits: WinLimits = {
+            max_height: Math.ceil(uiContext.px2vp(windowLimits?.maxHeight ?? 0)),
+            max_width: Math.ceil(uiContext.px2vp(windowLimits?.maxWidth ?? 0)),
+            min_height: Math.ceil(uiContext.px2vp(windowLimits?.minHeight ?? 0)),
+            min_width: Math.ceil(uiContext.px2vp(windowLimits?.minWidth ?? 0))
           }
           this.nativeContext.SetSystemWindowLimits(limits);
         }
       } catch (exception) {
         LogUtil.error(TAG, 'Failed to get window limits or get ui context:' + JSON.stringify(exception));
       }
+
+      if (this.createElectronWindowForExternalInstance) {
+        this.createElectronWindowForExternalInstance = false;
+        LogUtil.info(TAG, `Create Electron BrowserWindow for external instance: ${this.xcomponentId}`);
+        this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+          widget_id: this.xcomponentId,
+          user_data: JSON.stringify([])
+        });
+      }
     });
 
-  }
-
-  /**
-   * 平板：隐藏系统的「窗口标题栏三键」（最大化/还原、最小化、关闭）。
-   *
-   * 只在「平板 + 本窗口由应用自绘标题栏（hideTitleBar = true）」时生效，其余情况
-   * 原样返回，不影响任何既有行为：
-   *
-   * - **非平板**（2in1 / PC / 默认设备）：deviceMode 是 kFreeWindowsMode 或初值
-   *   kPcMode，`onWindowStageCreate` 里 `isNormalWindowMode() === false` 那条分支
-   *   会按 hideTitleBar 决定三键显隐，不需要这里再介入（重复设置也无害，但没必要）。
-   * - **窗口要的是系统原生标题栏**（Electron 侧 frame = true ⇒ hideTitleBar = false）：
-   *   三键必须保留，否则用户没法关闭/最小化这个窗口。
-   *
-   * ★ 为什么必须在平板单独兜这一层：平板的 deviceMode 恒为 kNormalWindowMode
-   *   （DeviceInfoAdapter.getDeviceModeFromSystem 在 deviceType === 'tablet' 且
-   *   系统未开 PC 模式时直接 return），所以上面那条"关三键"的分支在平板上是死代码，
-   *   三键会一直保持系统默认的可见状态，压在应用自绘标题栏的右上角。
-   *
-   * ★ 还要注意：`setWindowDecorVisible(false)` 只隐藏标题栏**本体**，三键是独立
-   *   控制的，不会被它一起关掉 —— 这是最容易漏的一点。
-   */
-  private applySystemCaptionButtonPolicy(windowClass: window.Window): void {
-    if (!PAD_HIDE_SYSTEM_CAPTION_BUTTONS) {
-      return;
-    }
-    if (deviceInfo.deviceType !== 'tablet') {
-      return;
-    }
-    if (!this.hideTitleBar) {
-      return;
-    }
-    try {
-      // 三个参数依次为 最大化/还原、最小化、关闭。全 false = 三键都不画。
-      windowClass.setWindowTitleButtonVisible(false, false, false);
-      LogUtil.info(TAG, 'pad policy: system caption buttons hidden (app draws its own title bar)');
-    } catch (exception) {
-      LogUtil.error(TAG, 'pad policy: failed to hide system caption buttons: ' + JSON.stringify(exception));
-    }
-    try {
-      // 顺带把"三键区域"归零同步给渲染层：前端自绘标题栏右侧不必再为三键留白。
-      // 注意必须显式声明类型 —— 直接传对象字面量会被 ArkTS 的
-      // arkts-no-untyped-obj-literals 规则拦下（本工程踩过一次）。
-      const emptyRect: CaptionButtonRect = { right: 0, top: 0, width: 0, height: 0 };
-      this.nativeContext.OnCaptionButtonRectChange(this.xcomponentId, emptyRect);
-    } catch (exception) {
-      LogUtil.warn(TAG, 'pad policy: caption rect reset skipped: ' + JSON.stringify(exception));
-    }
   }
 
   onWindowStageDestroy() {
@@ -534,7 +458,8 @@ export class WebAbility extends WebBaseAbility {
     }
     // Main window is destroyed, release UI related resources
     this.abilityManager?.removeProxy(this.xcomponentId);
-    GlobalThisHelper.delWindowTypeRec(this.xcomponentId);
+    this.nativeContext.OnWindowClosed(this.abilityId, this.originWindowId);
+    this.nativeContext.OnAbilityDestroyed(this.abilityId);
     GlobalThisHelper.delActiveBrowserId(this.xcomponentId);
   }
 
@@ -542,7 +467,6 @@ export class WebAbility extends WebBaseAbility {
     LogUtil.info(TAG, `[ohoswindow] in WebAbility onNewWant, want is ${JSON.stringify(want)}, param is ${JSON.stringify(launchParam)}.`);
     super.onNewWant(want, launchParam);
     this.handleContinueRestore(want, launchParam);
-    const params = want?.parameters;
     let uriNotNull = want["uri"] !== undefined && want["uri"] !== '';
     if(want!== undefined && want !== null) {
       LogUtil.info(TAG, 'onNewWant begin, want: ' +
@@ -558,134 +482,147 @@ export class WebAbility extends WebBaseAbility {
         ', moduleName: ' + JSON.stringify(want.moduleName) +
         ', LaunchParam: ' + JSON.stringify(launchParam));
     }
-    this.emitSecondInstance(want);
+    const params = want?.parameters;
+    const openInNewWindow = params?.['openInNewWindow'];
+    const isNewWindowRequest = openInNewWindow === true || openInNewWindow === 'true' ||
+      params?.['ohos.extra.param.key.createAppInstance'] === true ||
+      params?.['ohos.extra.param.key.createNewAppInstance'] === true;
+    // launchParam can retain the previous launch reason for an in-process Want.
+    // Use this Want's reason, or a SceneBoard caller when only launchParam has it.
+    const wantLaunchReason = params?.['ohos.params.launchReasonMessage'];
+    const isDesktopIconLaunch = wantLaunchReason === 'ReasonMessage_DesktopIcon' ||
+      (wantLaunchReason === undefined && launchParam?.launchReasonMessage === 'ReasonMessage_DesktopIcon' &&
+        params?.['ohos.aafwk.param.callerBundleName'] === 'com.ohos.sceneboard');
+    const isPlainDesktopIcon = isDesktopIconLaunch && params?.['isShellCall'] !== true &&
+      !isNewWindowRequest && !uriNotNull && params?.['cmdArgs'] === undefined &&
+      params?.['additionalData'] === undefined;
+    if (isPlainDesktopIcon) {
+      LogUtil.info(TAG, '[ohoswindow] restore window for desktop icon relaunch');
+      this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+        user_data: JSON.stringify({ restoreWindowOnly: true })
+      });
+    } else {
+      this.emitSecondInstance(want);
+    }
     if (uriNotNull) {
       let uri = want['uri'] as string;
       if (uri.startsWith("file://docs/")) {
-        this.openNewWindow(uri.replace("file://docs/", "file:///"), false);
+        this.openNewWindow(uri.replace("file://docs/", "file:///"));
+      } else if (uri.startsWith("file:///")) {
+        this.openNewWindow(uri);
       } else {
         LogUtil.debug(TAG, `Trigger open-url event. uri = ${uri}`);
         this.openURL(uri);
       }
-    } else if (params !== undefined && params["appId"] !== undefined) {
-      LogUtil.info(TAG, 'else if params !== undefined');
-      let appId = params["appId"] as string;
-      LogUtil.info(TAG, 'let appId: ' + appId);
-      let xcomponentId = GlobalThisHelper.getWebappWindow(appId);
-      LogUtil.info(TAG, 'get xcomponentId: ' + xcomponentId);
-      if (xcomponentId !== '') {
-        LogUtil.info(TAG, 'xcomponentId !== \'\'');
-        return;
-      } else {
-        LogUtil.info(TAG, 'xcomponentId is empty');
-        let windowClass = this.abilityManager?.getProxy(this.xcomponentId)?.getWindow();
-        let show = windowClass?.isWindowShowing();
-        LogUtil.info(TAG, `${this.xcomponentId} isWindowShowing: ${show}`);
-        if (!show) {
-          windowClass?.minimize()
-            .catch((err: BusinessError) => {
-              LogUtil.error(TAG, 'Failed to minimize the window. Cause: ' + JSON.stringify(err));
-            });
-        }
-        this.openNewWindow(appId, true);
-        LogUtil.info(TAG, 'this.openNewWindow(appId, true), appId: ' + appId);
-      }
-    } else if(GlobalThisHelper.getLastActiveBrowserId() === undefined) {
-      LogUtil.info(TAG, 'GlobalThisHelper.getLastActiveBrowserId() begin');
-      this.openNewWindow(this.startUri, false);
-      LogUtil.info(TAG, 'GlobalThisHelper.getLastActiveBrowserId() end, this.startUri: ' + this.startUri);
     }
-    LogUtil.info(TAG, 'end call onNewWant func');
+  }
+
+  private emitSecondInstance(want: Want): void {
+    const params = want?.parameters;
+    const isInternalWindow = params?.['instanceKey'] !== undefined ||
+      params?.['xcomponentId'] !== undefined;
+    if (isInternalWindow) {
+      LogUtil.info(TAG, '[ohoswindow] skip second-instance for internal window launch');
+      return;
+    }
+
+    const argv = CmdArgsHelper.getCmdArgs(params?.['cmdArgs']);
+    const uri = want?.['uri'];
+    if (typeof uri === 'string' && uri !== '') {
+      argv.push(uri.startsWith('file://docs/') ? uri.replace('file://docs/', 'file:///') : uri);
+    }
+    if (argv.length === 0) {
+      argv.push('electron');
+    }
+
+    const workingDirectory = params?.['workingDirectory'];
+    const payload: SecondInstancePayload = {
+      argv: argv,
+      workingDirectory: typeof workingDirectory === 'string' ? workingDirectory : ''
+    };
+    const additionalData = params?.['additionalData'];
+    if (additionalData !== undefined) {
+      payload.additionalData = additionalData;
+    }
+
+    LogUtil.info(TAG, '[ohoswindow] emitSecondInstance payload=' + JSON.stringify(payload));
+    this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+      user_data: JSON.stringify(payload)
+    });
   }
 
   onPrepareToTerminate(): boolean {
+    if (this.hidingByApi) {
+      LogUtil.info(TAG, 'Skip close event while hiding window: ' + this.xcomponentId);
+      return true;
+    }
     this.nativeContext.OnWindowEvent(this.xcomponentId, WebAbility.WINDOW_CLOSE);
     return true;
   }
 
-  async onPrepareToTerminateAsync(): Promise<boolean> {
-    let id: number = Number(this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length));
-    let response: BrowserCloseResponse = BrowserCloseResponse.kUndetermined;
-    this.nativeContext.OnWindowEvent(this.xcomponentId, WebAbility.WINDOW_CLOSE);
-    for (let i = 0; i < WebAbility.MAXIMUM_NUM_OF_SLEEP_CYCLES; i++) {
-      await this.sleep(WebAbility.SLEEP_INTERVAL_MS);
-      response = this.nativeContext.GetBrowserCloseResponse(id);
-      if (response !== BrowserCloseResponse.kUndetermined) {
-        break;
-      }
-    }
-    if (response === BrowserCloseResponse.kClosingContinue || response === BrowserCloseResponse.kClosed) {
-      return false;
-    }
-    return true;
-  }
+  private onPadWindowStageCreate(windowClass: window.Window, storage: LocalStorage) {
+    this.updateAvoidAreaStatus(false);
 
-  sleep(delay: number) {
-    return new Promise<void>((resolve) => setTimeout(resolve, delay));
-  }
+    let avoidArea = windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+    // 平板常规模式下状态栏已隐藏，但 getWindowAvoidArea 仍会返回状态栏高度
+    // （沉浸式语义：布局铺满，避让区照旧上报）。此时内容边界必须按 0 处理，
+    // 否则顶部会留下一条与页面不连续的空白带。其它形态一律保留原避让值。
+    const padImmersive = this.isPadImmersiveMode();
+    let statusBarHeight = padImmersive ? 0 : avoidArea.topRect.height;
+    storage.setOrCreate('statusBarHeight', statusBarHeight);
+    this.displayAdapter?.setStatusBarHeight(statusBarHeight);
 
-  async onDestroy(): Promise<void> {
-    LogUtil.info(TAG, ' [ohoswindow] onDestroy');
-    let id: number = Number(this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length));
-    while (true) {
-      await this.sleep(WebAbility.SLEEP_INTERVAL_MS);
-      let response = this.nativeContext.GetBrowserCloseResponse(id);
-      if (this.appLifecycleAdapter?.getWebStatus() === WebStatus.kDestroy ||
-        response === BrowserCloseResponse.kClosed || response === BrowserCloseResponse.kClosedAnyway) {
-        break;
+    windowClass.on('avoidAreaChange', (data) => {
+      if (data.type !== window.AvoidAreaType.TYPE_SYSTEM) {
+        return;
       }
-    }
-    if (this.abilityManager?.getProxyCount() === 0) {
-      while (true) {
-        await this.sleep(WebAbility.SLEEP_INTERVAL_MS);
-        let destroyed = this.nativeContext.BrowserDestroyed();
-        if (this.appLifecycleAdapter?.getWebStatus() === WebStatus.kDestroy || destroyed) {
-          break;
-        }
+
+      let statusBarHeight = this.isPadImmersiveMode() ? 0 : data.area.topRect.height;
+      storage.setOrCreate('statusBarHeight', statusBarHeight);
+      LogUtil.info(TAG, 'Avoidarea changes,statusBarHeight:' + statusBarHeight);
+      this.displayAdapter?.setStatusBarHeight(statusBarHeight);
+
+      if (deviceInfo.sdkApiVersion >= 20) {
+        this.nativeContext.OnAvoidAreaChangeCallback(statusBarHeight);
       }
-    }
-    return;
+
+      let prop = windowClass.getWindowProperties();
+      prop.drawableRect.height = prop.drawableRect.height + prop.drawableRect.top;
+      prop.drawableRect.top = 0;
+
+      let windowBound: window.Rect = {
+        left: prop.windowRect.left + prop.drawableRect.left,
+        top: prop.windowRect.top + prop.drawableRect.top + statusBarHeight,
+        width: prop.drawableRect.width,
+        height: prop.drawableRect.height - statusBarHeight,
+      };
+      this.nativeContext.OnWindowRectChange(this.xcomponentId, windowBound, 0);
+    });
   }
 
   private checkSingleInstance(): boolean {
     if (!CheckEmptyUtils.isEmpty(this.xcomponentId)) {
       return false;
     }
-    this.openNewWindow(this.startUri, false);
+    this.openNewWindow(this.startUri);
     this.closeWindow();
     return true;
   }
 
-  // Forward a re-launch (new Want) of the running app to the main process so
-  // that it can be dispatched as the Electron `second-instance` event. The
-  // argv payload mirrors the desktop semantics: cmdArgs plus the launch uri.
-  private emitSecondInstance(want: Want): void {
-    // Same parser as the first-launch path (WebBaseAbility.initParameters):
-    // accepts both array and shell-style string forms of cmdArgs. slice() so
-    // pushing the uri below cannot mutate want.parameters['cmdArgs'].
-    const argv: string[] =
-      CmdArgsHelper.getCmdArgs(want?.parameters?.['cmdArgs']).slice();
-
-    // The deep-link / file-open target arrives in want.uri, not in cmdArgs.
-    // On desktop this URL is part of argv, so fold it in (normalized the same
-    // way as the onNewWant uri branch).
-    const uri = want?.['uri'];
-    if (typeof uri === 'string' && uri !== '') {
-      argv.push(uri.startsWith('file://docs/') ? uri.replace('file://docs/', 'file:///') : uri);
-    }
-
-    if (argv.length === 0) {
-      argv.push('electron');
-    }
-
-    LogUtil.info(TAG, '[ohoswindow] emitSecondInstance argv=' + JSON.stringify(argv));
-    this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
-      user_data: JSON.stringify(argv)
-    });
+  private openNewWindow(open_url: string) {
+    this.nativeContext.ExecuteCommand(CommandType.kNewWindow, { url: open_url });
   }
 
-  private openNewWindow(open_url: string, is_webapp: boolean) {
-    this.nativeContext.ExecuteCommand(CommandType.kNewWindow, { url: open_url, is_webapp: is_webapp });
+  public getWindowName(window: window.Window) {
+    try {
+      let prop = window.getWindowProperties();
+      if (prop && prop.name) {
+        return prop.name;
+      }
+    } catch (error) {
+      LogUtil.warn(TAG, `Failed to get main window name, id: ${this.xcomponentId}`);
+    }
+    return "";
   }
 
   private openURL(url: string) {
@@ -694,163 +631,46 @@ export class WebAbility extends WebBaseAbility {
   }
 
   /**
-   * 常规（全屏）模式下、窗口入场动画还没收尾时，暂缓逐帧的内容边界推送。
-   * 非常规模式（自由多窗 / PC）返回 false，行为完全不变。
-   */
-  private shouldDeferNormalBoundPush(): boolean {
-    if (this.normalBoundSettled) {
-      return false;
-    }
-    return this.deviceInfoAdapter?.isNormalWindowMode() ?? false;
-  }
-
-  /**
-   * 重新计时：等入场/显示动画收尾（NORMAL_BOUND_SETTLE_MS）后，补推一次最终内容边界，
-   * 并恢复 windowSizeChange / windowRectChange 的逐帧推送。
-   */
-  private scheduleNormalBoundSettle(windowClass: window.Window): void {
-    if (this.normalSettleTimer !== -1) {
-      clearTimeout(this.normalSettleTimer);
-      this.normalSettleTimer = -1;
-    }
-    this.normalBoundSettled = false;
-    this.normalSettleTimer = setTimeout(() => {
-      this.normalSettleTimer = -1;
-      this.normalBoundSettled = true;
-      try {
-        // 只有常规（全屏）模式才被压住过，需要补推一次最终值；
-        // 自由多窗 / PC 模式下逐帧推送从未中断，这里什么都不做。
-        if (this.deviceInfoAdapter?.isNormalWindowMode() ?? false) {
-          this.pushContentSize(windowClass);
-          this.pushPadContentBound(windowClass);
-          LogUtil.info(TAG, 'normal-mode bound settled push done');
-        }
-      } catch (err) {
-        LogUtil.error(TAG, 'normal-mode bound settled push failed: ' + JSON.stringify(err));
-      }
-    }, WebAbility.NORMAL_BOUND_SETTLE_MS);
-  }
-
-  /** 内容尺寸（不含避让裁剪）推送，与 windowSizeChange 同口径 */
-  private pushContentSize(windowClass: window.Window): void {
-    const prop = windowClass.getWindowProperties();
-    let windowBound: WindowBound = {
-      left: prop.windowRect.left + prop.drawableRect.left,
-      top: prop.windowRect.top + prop.drawableRect.top,
-      width: prop.windowRect.width - prop.drawableRect.left - prop.drawableRect.left,
-      height: prop.windowRect.height - prop.drawableRect.left - prop.drawableRect.top,
-    };
-    this.nativeContext.OnWindowSizeChange(this.xcomponentId, windowBound);
-  }
-
-  private onPadWindowStageCreate(windowClass: window.Window, storage: LocalStorage) {
-    this.padStorage = storage;
-
-    // 顺序很重要：先同步设备模式，再动窗口布局。
-    // updateAvoidAreaStatus 内部按 isNormalWindowMode() 决定系统栏显隐策略；
-    // 若模式还没同步（旧写法），平板常规模式下会先走错误分支设置一遍系统栏，
-    // 紧接着又被下一段设置覆盖 —— 两个异步调用互相打架，就是「平板模式打开时
-    // 窗口异常抽动」的直接来源。
-    const context: Context = getContext(this);
-    this.deviceInfoAdapter?.registerDeviceModeChange(context);
-
-    // 平板常规（全屏）模式：彻底隐藏状态栏与小横条（详见 PAD_IMMERSIVE_HIDE_SYSTEM_BAR）。
-    // 早前这里是"保留小横条 + 截屏取色、在系统栏位置铺两条假色条"，整条链路已删除。
-    this.updateAvoidAreaStatus(false);
-
-    // 系统栏已隐藏 ⇒ 避让高度一律按 0：内容铺满整屏，ArkUI 侧不再有色条占位。
-    this.pushPadContentBound(windowClass);
-
-    // 窗口支持模式由 module.json5 的 supportWindowMode 声明，运行期不得再调用
-    // setSupportedWindowModes：该接口会把掩码由系统默认 127 改写为 15，系统随即
-    // 把窗口归入「PC 应用窗口」分支，回桌面只最小化窗口、不触发 ability 退后台，
-    // 媒体实况窗（状态栏胶囊）因此始终不显示。
-
-    windowClass.on('avoidAreaChange', (data) => {
-      if (data.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
-        // 全沉浸下小横条已隐藏，避让高度不参与内容计算；只记日志便于排查
-        LogUtil.info(TAG, 'Avoidarea changes,navIndicatorHeight:' + data.area.bottomRect.height);
-        return;
-      }
-      if (data.type !== window.AvoidAreaType.TYPE_SYSTEM) {
-        return;
-      }
-
-      LogUtil.info(TAG, 'Avoidarea changes,statusBarHeight:' + data.area.topRect.height);
-      if(!this.deviceInfoAdapter?.isNormalWindowMode()) {
-        return;
-      }
-
-      this.displayAdapter?.availableAreaUpdateByStatusBar();
-
-      // 统一走避让区重查 + 边界推送（同时刷新 ArkUI 避让值）
-      this.pushPadContentBound(windowClass);
-    });
-  }
-
-  /**
-   * 平板常规（全屏）模式：推送原生内容边界，并把 ArkUI 侧的避让值同步过去。
+   * 平板：关掉系统原生的「窗口三键」（最大化/还原、最小化、关闭）。
    *
-   * 真全沉浸（PAD_IMMERSIVE_HIDE_SYSTEM_BAR = true）下系统栏已隐藏，避让恒为 0：
-   * 内容 = 整个 drawableRect，不扣任何边。
+   * 本应用 hideTitleBar = true，标题栏由前端 WindowControls 自绘；系统若同时
+   * 画三键，两组按钮就叠在右上角。注意 setWindowDecorVisible(false) 只隐藏
+   * 标题栏本体，三键是独立控制的，必须单独关。
    *
-   * ★ 这里**不能**采信 getWindowAvoidArea 的返回值：系统栏被隐藏后，避让区并不会
-   *   随之清零（沉浸式的语义就是"布局铺满、但避让区仍然告诉你系统栏在哪"）。
-   *   照抄它会让内容白白缩进一块、四周留出空白 —— 那是"不沉浸"的另一种表现。
-   *   所以只有关掉该开关（回到旧的取色方案）时才去读避让区。
-   *
-   * 用于 avoidAreaChange 与窗口重新显示（后台重开）两条路径。
+   * ★ 判据与 1.3.0 已验证的做法完全一致，只有两条：
+   *     PAD_HIDE_SYSTEM_CAPTION_BUTTONS && deviceType === 'tablet' && hideTitleBar
+   *   绝不要再加 window_pcmode_switch_status / isSystemModePc / isPadNormalModel
+   *   之类的模式判断：23 节初版加过，实机上这些系统设置键取值不满足，策略
+   *   与 AppWindowAdapter 的拦截闸一起静默失效，三键仍然显示。
+   *   平板常规全屏本来就不画三键，因此"平板全形态隐藏"等价于用户要的
+   *   "去掉自由多窗上的系统三键"；2in1 / PC / phone 保持官方原逻辑。
    */
-  private pushPadContentBound(windowClass: window.Window): void {
-    let statusBarHeight = 0;
-    let navIndicatorHeight = 0;
-    if (!PAD_IMMERSIVE_HIDE_SYSTEM_BAR) {
-      try {
-        statusBarHeight = windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
-      } catch (err) {
-        statusBarHeight = 0;
-      }
-      try {
-        navIndicatorHeight =
-          windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height;
-      } catch (err) {
-        navIndicatorHeight = 0;
-      }
+  private applySystemCaptionButtonPolicy(windowClass: window.Window): void {
+    if (!PAD_HIDE_SYSTEM_CAPTION_BUTTONS || !this.hideTitleBar) {
+      LogUtil.info(TAG, `pad policy: skip (switch=${PAD_HIDE_SYSTEM_CAPTION_BUTTONS}, ` +
+        `hideTitleBar=${this.hideTitleBar})`);
+      return;
     }
-    // 同步 ArkUI 页面避让值（全沉浸下为 0，页面上不再有色条占位）
-    if (this.padStorage !== undefined) {
-      this.padStorage.setOrCreate('statusBarHeight', statusBarHeight);
-      this.padStorage.setOrCreate('navIndicatorHeight', navIndicatorHeight);
+    if (deviceInfo.deviceType !== 'tablet') {
+      LogUtil.info(TAG, `pad policy: skip (deviceType=${deviceInfo.deviceType})`);
+      return;
     }
-    this.displayAdapter?.setStatusBarHeight(statusBarHeight);
-    if (deviceInfo.sdkApiVersion >= 20) {
-      this.nativeContext.OnAvoidAreaChangeCallback(statusBarHeight);
+    try {
+      // 三个参数依次为 最大化/还原、最小化、关闭。全 false = 三键都不画。
+      windowClass.setWindowTitleButtonVisible(false, false, false);
+      LogUtil.info(TAG, `pad policy: native caption buttons hidden ` +
+        `(deviceType=${deviceInfo.deviceType}, hideTitleBar=${this.hideTitleBar})`);
+    } catch (exception) {
+      LogUtil.error(TAG, 'pad policy: hide caption buttons failed: ' + JSON.stringify(exception));
     }
-
-    const prop = windowClass.getWindowProperties();
-    //The current system has a timing issue where the drawableRect lags in updating during mode switching.
-    //Here, when switching to normal mode, the drawableRect is set to 0
-    //to temporarily maintain normal performance until the issue is resolved.
-    prop.drawableRect.height = prop.drawableRect.height + prop.drawableRect.top;
-    prop.drawableRect.top = 0;
-
-    let windowBound: window.Rect = {
-      left: prop.windowRect.left + prop.drawableRect.left,
-      top: prop.windowRect.top + prop.drawableRect.top + statusBarHeight,
-      width: prop.drawableRect.width,
-      height: prop.drawableRect.height - statusBarHeight - navIndicatorHeight,
-    };
-    this.nativeContext.OnWindowRectChange(this.xcomponentId, windowBound, 0);
-    LogUtil.info(TAG, `pushPadContentBound statusBar=${statusBarHeight} nav=${navIndicatorHeight}`);
-  }
-
-  private needDarkMode(): boolean {
-    let context = this.getWindowContext() as common.UIAbilityContext;
-    let currentColorMode: ConfigurationConstant.ColorMode | undefined = context.config.colorMode;
-    if (!currentColorMode) {
-      LogUtil.warn(TAG, 'Can not get current color mode from window: ' + this.xcomponentId);
+    try {
+      // 三键区域归零同步给渲染层：自绘标题栏右侧不必再为系统三键留白。
+      // 显式声明类型，避免 ArkTS 的 arkts-no-untyped-obj-literals 规则拦截。
+      const emptyRect: CaptionButtonRect = { right: 0, top: 0, width: 0, height: 0 };
+      this.nativeContext.OnCaptionButtonRectChange(this.xcomponentId, emptyRect);
+    } catch (exception) {
+      LogUtil.warn(TAG, 'pad policy: caption rect reset skipped: ' + JSON.stringify(exception));
     }
-    return this.useDarkMode || currentColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
   }
 
   private setDarkModeButton(window: window.Window) {
@@ -866,32 +686,5 @@ export class WebAbility extends WebBaseAbility {
     } catch (exception) {
       LogUtil.error(TAG, 'Failed to set the style of button: ' + JSON.stringify(exception));
     }
-  }
-
-  private notifyWindowStatusChange(status: window.WindowStatusType) {
-    this.nativeContext.OnWindowStatusChange(this.xcomponentId, status);
-
-    // 窗口形态刚变（进/出自由多窗、最大化 / 还原、全屏）：系统有可能在新形态下把
-    // 标题栏三键**恢复显示** —— 平板上没有别的地方会再关它，所以每次形态变化都重新
-    // 压一遍。非平板、或本窗口要系统原生标题栏时，该函数内部会直接返回。
-    if (PAD_HIDE_SYSTEM_CAPTION_BUTTONS && this.hideTitleBar && deviceInfo.deviceType === 'tablet') {
-      try {
-        const win: window.Window | undefined = this.getWindow();
-        if (win !== undefined) {
-          this.applySystemCaptionButtonPolicy(win);
-        }
-      } catch (err) {
-        LogUtil.warn(TAG, 'pad policy: re-assert caption buttons skipped: ' + JSON.stringify(err));
-      }
-    }
-
-    if (status === window.WindowStatusType.MINIMIZE || this.deviceModeChangeEvent === undefined) {
-      return;
-    }
-    LogUtil.info(TAG, 'Send device mode change event, xcomponentId: ' +
-      this.xcomponentId + ', deviceModeChangeEvent: ' +
-      this.deviceModeChangeEvent + ', status: ' + status);
-    this.nativeContext.OnDeviceModeChange(this.xcomponentId, this.deviceModeChangeEvent, status);
-    this.setDeviceModeChangeEvent(undefined);
   }
 };

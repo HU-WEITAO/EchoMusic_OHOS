@@ -119,8 +119,8 @@ export class PrintAdapter extends BaseAdapter {
 
   @LogMethod
   startPrint(printData: PrintJobData) {
-    const binaryData: Uint8Array =  new Uint8Array(printData.binaryData);
-    let printJobData: print.PrintJobData = {
+    const binaryData: Uint8Array = new Uint8Array(printData.binaryData);
+    const printJobData: print.PrintJobData = {
       printerId: printData.printerId,
       jobName: printData.jobName,
       documentFormat: print.PrintDocumentFormat.DOCUMENT_FORMAT_PDF,
@@ -129,14 +129,19 @@ export class PrintAdapter extends BaseAdapter {
       isLandscape: printData.isLandscape,
       colorMode: printData.colorMode,
       duplexMode: printData.duplexMode,
-      pageSize: {id: printData.pageSize.id, name: printData.pageSize.name,
-        width: printData.pageSize.width, height: printData.pageSize.height},
+      pageSize: {
+        id: printData.pageSize.id,
+        name: printData.pageSize.name,
+        width: printData.pageSize.width,
+        height: printData.pageSize.height
+      },
       binaryData: binaryData
     }
     print.startPrint(printJobData).then(() => {
       LogUtil.info(TAG, 'Succeeded to print the file.');
     }).catch((error: BusinessError) => {
-      LogUtil.error(TAG, 'Failed to print the file. Error message: ' + JSON.stringify(error));
+      LogUtil.error(TAG, 'Failed to print the file. Error message: ' +
+        JSON.stringify(error));
     })
   }
 }
