@@ -11,6 +11,14 @@ import { BaseAdapter } from '../common/BaseAdapter';
 import LogUtil from '../utils/LogUtil';
 import LogMethod from '../common/LogDecorator';
 
+interface ChildProcessLaunchOptions {
+  srcEntry: string;
+  startMode: number;
+  entryParams: string;
+  fds: Record<string, number>;
+  isolationMode: boolean;
+}
+
 function fireProcessBind(
   srcEntry: string,
   entryParams: string,

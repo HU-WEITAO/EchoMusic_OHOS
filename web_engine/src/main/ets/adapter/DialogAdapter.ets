@@ -8,7 +8,8 @@ import LogMethod from '../common/LogDecorator';
 import { BaseAdapter } from '../common/BaseAdapter';
 import { inject, injectable } from 'inversify';
 import { ContextAdapter } from './ContextAdapter';
-import { promptAction, UIContext } from '@kit.ArkUI';
+import { AbilityManager } from '../common/AbilityManager';
+import { promptAction } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import picker from '@ohos.file.picker';
 import fs from '@ohos.file.fs';
@@ -53,14 +54,13 @@ interface IFileDialogSettings {
 @injectable()
 export class DialogAdapter extends BaseAdapter {
   private ctxAdapter: ContextAdapter;
+  private abilityManager: AbilityManager;
 
-  constructor(@inject(ContextAdapter) ctxAdapter: ContextAdapter) {
+  constructor(@inject(ContextAdapter) ctxAdapter: ContextAdapter,
+    @inject(AbilityManager) abilityManager: AbilityManager) {
     super();
     this.ctxAdapter = ctxAdapter;
-  }
-
-  private getUIContext(): UIContext | undefined {
-    return this.ctxAdapter.getActiveProxy().getWindow()?.getUIContext();
+    this.abilityManager = abilityManager;
   }
 
   @LogMethod
@@ -76,24 +76,22 @@ export class DialogAdapter extends BaseAdapter {
       return;
     }
 
-    // The native side blocks on a promise waiting for exactly one callback
-    // invocation; guard against double / missing responses.
+    // Track the actual UI owner, matching the active-window dialog behavior.
+    const proxy = this.ctxAdapter.getActiveProxy();
+    let unregister: (() => void) | undefined = undefined;
+    // The platform may complete after teardown; native must receive exactly one reply.
     let responded = false;
     const respond = (buttonId: number): void => {
       if (responded) {
         return;
       }
       responded = true;
+      unregister?.();
+      unregister = undefined;
       callback(buttonId, false);
     };
 
     let cancelId: number = boxSettings.cancel_id ?? 0;
-    let uiContext = this.getUIContext();
-    if (!uiContext) {
-      LogUtil.error(TAG, 'showMessageBox no UIContext, fallback callback');
-      respond(cancelId);
-      return;
-    }
 
     let title: string = boxSettings.title ?? '';
     let message: string = boxSettings.message ?? '';
@@ -110,6 +108,13 @@ export class DialogAdapter extends BaseAdapter {
     });
 
     try {
+      let uiContext = proxy.getWindow()?.getUIContext();
+      if (!uiContext) {
+        LogUtil.error(TAG, 'showMessageBox no UIContext, fallback callback');
+        respond(cancelId);
+        return;
+      }
+      unregister = this.abilityManager.registerMessageBox(proxy.getWindowId(), () => respond(cancelId));
       uiContext.getPromptAction().showDialog({
         title: title,
         message: message,
@@ -129,24 +134,28 @@ export class DialogAdapter extends BaseAdapter {
 
   @LogMethod
   showErrorBox(title: string, content: string, callback: (result: boolean) => void) {
+    const proxy = this.ctxAdapter.getActiveProxy();
+    let unregister: (() => void) | undefined = undefined;
     let responded = false;
     const respond = (): void => {
       if (responded) {
         return;
       }
       responded = true;
+      unregister?.();
+      unregister = undefined;
       callback(true);
     };
 
-    let uiContext = this.getUIContext();
-    if (!uiContext) {
-      LogUtil.error(TAG, 'showErrorBox no UIContext, fallback callback');
-      respond();
-      return;
-    }
-
     let buttons: Array<promptAction.Button> = [{ text: 'OK', color: BUTTON_COLOR }];
     try {
+      let uiContext = proxy.getWindow()?.getUIContext();
+      if (!uiContext) {
+        LogUtil.error(TAG, 'showErrorBox no UIContext, fallback callback');
+        respond();
+        return;
+      }
+      unregister = this.abilityManager.registerMessageBox(proxy.getWindowId(), respond);
       uiContext.getPromptAction().showDialog({
         title: title,
         message: content,

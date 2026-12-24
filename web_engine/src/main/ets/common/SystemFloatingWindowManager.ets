@@ -75,4 +75,18 @@ export class SystemFloatingWindowManager {
     }
     return undefined;
   }
+
+  public getWindowId(windowClass: window.Window): string | undefined {
+    for (let key of this.storage.keys()) {
+      let value = this.storage.get(key);
+      if (value) {
+        for (let i = 0; i < value.length; i++) {
+          if (windowClass.getWindowProperties().id === value[i].window.getWindowProperties().id) {
+            return value[i].id;
+          }
+        }
+      }
+    }
+    return undefined;
+  }
 };

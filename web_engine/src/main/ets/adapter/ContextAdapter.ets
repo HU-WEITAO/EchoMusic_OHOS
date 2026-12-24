@@ -117,7 +117,4 @@ export class ContextAdapter extends BaseAdapter {
     public isPadNormalModel(): boolean {
         return deviceInfo.deviceType === 'tablet' && !this.windowPcmodeSwitchStatus;
     }
-
-    // 三键隐藏策略与这里的状态解耦：不要用 isPadNormalModel() 或系统设置键做
-    // 判据（23 节初版因此静默失效）。统一判据见 common/Constants.ets。
 }

@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import access from '@ohos.bluetooth.access';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import connection from '@ohos.bluetooth.connection';
 import { BaseAdapter } from '../common/BaseAdapter';
 import { injectable } from 'inversify';
@@ -45,6 +45,15 @@ export class BluetoothAdapter extends BaseAdapter {
 
   @LogMethod
   setAdapterName(name: string): boolean {
+    // setLocalName is deprecated since API 12 with no replacement.
+    // Per OpenHarmony spec, deprecated APIs can be removed after 5 versions (API 17+).
+    // Use sdkApiVersion guard to avoid calling a potentially removed symbol.
+    // This method is called by the extension API bluetoothPrivate.setAdapterState
+    // which is compiled for OHOS (enable_extensions = true).
+    if (deviceInfo.sdkApiVersion >= 17) {
+      LogUtil.error(BluetoothAdapter.TAG, 'setLocalName is not available on this system version');
+      return false;
+    }
     try {
       connection.setLocalName(name);
     } catch (err) {

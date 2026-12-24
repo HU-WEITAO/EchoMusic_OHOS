@@ -8,7 +8,9 @@ import { IParams,
          ISubWindowInfo,
          NewWindowParam,
          WindowBound,
-         AdapterType } from '../interface/CommonInterface';
+         AdapterType,
+         PointCoordinate,
+         SubWindowType } from '../interface/CommonInterface';
 import { AbilityManager } from '../common/AbilityManager';
 import { BaseAdapter } from '../common/BaseAdapter';
 import LogUtil from '../utils/LogUtil';
@@ -19,6 +21,9 @@ import { SystemFloatingWindowManager } from '../common/SystemFloatingWindowManag
 import { NodeHandleManager } from '../common/NodeHandleManager';
 import { WindowStyle } from '../common/WindowStyle';
 import { ContextAdapter } from './ContextAdapter';
+import { SubWindowManager } from '../common/SubWindowManager';
+import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
+import { IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 const TAG: string = 'SubWindow';
 const FEEDBACK_X: number = 2;
@@ -29,6 +34,7 @@ export class SubWindowAdapter extends BaseAdapter {
   private abilityManager: AbilityManager;
   private ctxAdapter: ContextAdapter;
   private systemFloatingWindowManager: SystemFloatingWindowManager;
+  private subWindowManager: SubWindowManager;
   private subWindowList: (ISubWindowInfo)[] = [];
   private reusableSubWindow: Map<string, (ISubWindowInfo)[]> =
     new Map<string, (ISubWindowInfo)[]>();
@@ -37,18 +43,24 @@ export class SubWindowAdapter extends BaseAdapter {
   private backgroundColors: Map<string, string> = new Map<string, string>();
   private pendingShows: Map<string, number> = new Map<string, number>();
   private showRequestSequence: number = 0;
+  private isRelativeBoundsSet: Map<string, boolean> = new Map<string, boolean>();
+  private deviceInfoAdapter: DeviceInfoAdapter;
 
   constructor(
     @inject(AbilityManager) abilityManager: AbilityManager,
     @inject(ContextAdapter) ctxAdapter: ContextAdapter,
     @inject(SystemFloatingWindowManager) systemFloatingWindowManager: SystemFloatingWindowManager,
     @inject(NodeHandleManager) nodeHandleManager: NodeHandleManager,
+    @inject(SubWindowManager) subWindowManager: SubWindowManager,
+    @inject(DeviceInfoAdapter) deviceInfoAdapter: DeviceInfoAdapter
   ) {
     super();
     this.abilityManager = abilityManager;
     this.ctxAdapter = ctxAdapter;
     this.systemFloatingWindowManager = systemFloatingWindowManager;
     this.nodeHandleManager = nodeHandleManager;
+    this.subWindowManager = subWindowManager;
+    this.deviceInfoAdapter = deviceInfoAdapter;
   }
 
   @LogMethod
@@ -63,7 +75,9 @@ export class SubWindowAdapter extends BaseAdapter {
             `hide_title_bar=${param.hide_title_bar}\n` +
             `use_dark_mode=${param.use_dark_mode}\n` +
             `caption_button_visible=${param.caption_button_visible}\n` +
-            `ability_type=${param.ability_type}\n` + `app_id=${param.app_id}`);
+            `ability_type=${param.ability_type}\n` + `app_id=${param.app_id}\n` +
+            `sub_window_type=${param.sub_window_type}\n` +
+            `upper_parent_id=${param.upper_parent_id}`);
     let parentId = param.parent_id
     let fixedBounds = this.adjustBounds(parentId, param.bounds);
     const para: Record<string, IParams> = {
@@ -77,15 +91,15 @@ export class SubWindowAdapter extends BaseAdapter {
     subStorage.setOrCreate('windowOpacity', 1);
     this.createNewWindow(parentId, param.window_id, fixedBounds, subStorage,
       param.hide_title_bar, this.nativeContext.IsSupportNodeHandleFeature() && param.focusable,
-      param.focus_on_show !== false);
+      param.focus_on_show !== false, param.sub_window_type, param.upper_parent_id);
   }
 
   @LogMethod
   reuseSubWindow(param: NewWindowParam): string {
-    let parentId = param.parent_id
+    let parentId = param.parent_id;
     let fixedBounds = this.adjustBounds(parentId, param.bounds);
     const reusableWindow =
-      this.findReuseableSubWindow(param.window_id, parentId, fixedBounds.width, fixedBounds.height);
+      this.findReuseableSubWindow(param.window_id, parentId, fixedBounds.width, fixedBounds.height, param.sub_window_type);
     if (reusableWindow) {
       let proxy = this.abilityManager.getProxy(parentId);
       if (!proxy) {
@@ -104,7 +118,9 @@ export class SubWindowAdapter extends BaseAdapter {
               `hide_title_bar=${param.hide_title_bar}\n` +
               `use_dark_mode=${param.use_dark_mode}\n` +
               `caption_button_visible=${param.caption_button_visible}\n` +
-              `ability_type=${param.ability_type}\n` + `app_id=${param.app_id}`);
+              `ability_type=${param.ability_type}\n` + `app_id=${param.app_id}\n` +
+              `sub_window_type=${param.sub_window_type}\n` +
+              `upper_parent_id=${param.upper_parent_id}`);
       try {
         // A pooled system window belongs to a new BrowserWindow now. Restore
         // its default input state before OnContentLoaded binds the new owner;
@@ -121,8 +137,30 @@ export class SubWindowAdapter extends BaseAdapter {
         let lastParams = paramsLink.get();
         lastParams.initColorRgb = param.init_color_argb;
         paramsLink.set(lastParams);
+        if (this.isRelativeBoundsSet[reusableWindow.id]) {
+          reusableWindow.subWindow.setRelativePositionToParentWindowEnabled(false);
+          this.isRelativeBoundsSet[reusableWindow.id] = false;
+          reusableWindow.subWindow.moveWindowTo(fixedBounds.left, fixedBounds.top, (err) => {
+            if (err.code) {
+              LogUtil.error(TAG, 'Failed to move the subWindow. Cause:' + JSON.stringify(err));
+            }
+          });
+        } else {
+          this.moveSubWindow(reusableWindow.subWindow, fixedBounds.left, fixedBounds.top, parentId);
+        }
         this.resizeSubWindow(reusableWindow.subWindow, fixedBounds.width, fixedBounds.height);
-        this.moveSubWindow(reusableWindow.subWindow, fixedBounds.left, fixedBounds.top, parentId);
+        if (param.sub_window_type === SubWindowType.kBubble && deviceInfo.sdkApiVersion >= 18) {
+          let zLevel = 0;
+          if (param.upper_parent_id) {
+            let parentZLevel = this.getWindow(param.upper_parent_id)?.getSubWindowZLevel();
+            if (parentZLevel !== undefined) {
+              zLevel = parentZLevel + 1 <= 10000 ? (parentZLevel + 1) : 10000;
+            }
+          }
+          reusableWindow.subWindow.setSubWindowZLevel(zLevel).catch((err: BusinessError) => {
+            LogUtil.error(TAG, 'Failed to set sub window zLevel. Cause: ' + JSON.stringify(err));
+          });
+        }
         touchableReset.then(() => {
           // A cancelled/reassigned pool entry must not bind or show its old owner.
           if (this.pendingShows.get(reuseId) !== showRequest ||
@@ -221,7 +259,7 @@ export class SubWindowAdapter extends BaseAdapter {
     return undefined;
   }
 
-  private findReuseableSubWindow(windowId: string, parentId: string, width: number, height: number)
+  private findReuseableSubWindow(windowId: string, parentId: string, width: number, height: number, subWindowType: SubWindowType)
     : ISubWindowInfo | undefined {
     let reusableSubWindowList = this.reusableSubWindow.get(parentId);
     if (!reusableSubWindowList) {
@@ -252,10 +290,12 @@ export class SubWindowAdapter extends BaseAdapter {
           i--;
           continue;
         }
-        const rect = reusableWindow.subWindow.getWindowProperties().windowRect;
-        const maxDistance:number = 2;
-        if (Math.abs(rect.width - width) <= maxDistance &&
-          Math.abs(rect.height - height) <= maxDistance) {
+        const rect = getValidWindowRect(reusableWindow.subWindow.getWindowProperties());
+        const maxDistance: number = 2;
+        let isWindowTypeSame: boolean = subWindowType === reusableWindow.subWindowType;
+        let isWindowSizeReusable: boolean = this.nativeContext.IsSupportNodeHandleFeature() ||
+            (Math.abs(rect.width - width) <= maxDistance && Math.abs(rect.height - height) <= maxDistance);
+        if (isWindowTypeSame && isWindowSizeReusable) {
           reusableSubWindowList.splice(i, 1);
           let found = false;
           for (let j = 0; j < this.globalCache.length; j++) {
@@ -277,6 +317,13 @@ export class SubWindowAdapter extends BaseAdapter {
           }
           this.nodeHandleManager.removeNodeContent(reusableWindow.id);
           this.nodeHandleManager.addNodeContent(windowId, nodeContent);
+          this.subWindowManager.removeSubWindow(reusableWindow.parentId, reusableWindow.id);
+          this.subWindowManager.addSubWindow(reusableWindow.parentId, {
+            "id": windowId,
+            "window": reusableWindow.subWindow
+          });
+          this.isRelativeBoundsSet[windowId] = this.isRelativeBoundsSet[reusableWindow.id];
+          this.isRelativeBoundsSet.delete(reusableWindow.id);
           reusableWindow.id = windowId;
           this.subWindowList.push(reusableWindow);
           return reusableWindow;
@@ -297,7 +344,9 @@ export class SubWindowAdapter extends BaseAdapter {
                           subStorage: LocalStorage,
                           hideTitleBar: boolean,
                           focusable: boolean,
-                          focusOnShow: boolean) {
+                          focusOnShow: boolean,
+                          subWindowType: SubWindowType,
+                          upperParentId: string) {
     LogUtil.info(TAG, `[ohoswindow] in SubWindowAdapter createNewWindow, id is ${id}, parent id is ${parentId}`);
     let proxy = this.abilityManager.getProxy(parentId);
     if (!proxy) {
@@ -313,7 +362,11 @@ export class SubWindowAdapter extends BaseAdapter {
           data.getWindowProperties().name, id, AdapterType.kSubWindow);
         subStorage.setOrCreate('abilityId', proxy?.getAbilityId());
         subStorage.setOrCreate('originWindowId', data.getWindowProperties().id);
-        this.initSubWindow(data, parentId, id, bounds, subStorage, hideTitleBar, focusable, focusOnShow);
+        this.initSubWindow(data, parentId, id, bounds, subStorage, hideTitleBar, focusable, focusOnShow, subWindowType, upperParentId);
+        this.subWindowManager.addSubWindow(parentId, {
+          "id": id,
+          "window": data
+        });
       }).catch((error: BusinessError) => {
       LogUtil.error(TAG, '[ohoswindow] Failed to create the subWindow. Cause: ' + JSON.stringify(error));
     });
@@ -326,7 +379,9 @@ export class SubWindowAdapter extends BaseAdapter {
                         subStorage: LocalStorage,
                         hideTitleBar: boolean,
                         focusable: boolean,
-                        focusOnShow: boolean) {
+                        focusOnShow: boolean,
+                        subWindowType: SubWindowType,
+                        upperParentId: string) {
     LogUtil.info(TAG, `[ohoswindow] in SubWindowAdapter initSubWindow, id is ${id}, parent id is ${parentId}`);
     try {
       let windowClass = data;
@@ -335,16 +390,19 @@ export class SubWindowAdapter extends BaseAdapter {
         id: id,
         parentId: parentId,
         subWindow: windowClass,
-        localStorage: subStorage
+        localStorage: subStorage,
+        subWindowType: subWindowType
       };
       this.subWindowList.push(windowInfo);
       const showRequest = this.beginShowRequest(id);
+      this.isRelativeBoundsSet[id] = false;
 
       windowClass.on('windowSizeChange', (size) => {
         const prop = data.getWindowProperties();
+        const rect = getValidWindowRect(prop);
         let windowBound: WindowBound = {
-          left: prop.windowRect.left,
-          top: prop.windowRect.top,
+          left: rect.left,
+          top: rect.top,
           width: size.width,
           height: size.height
         };
@@ -352,9 +410,14 @@ export class SubWindowAdapter extends BaseAdapter {
       });
 
       if (this.nativeContext.IsSupportNodeHandleFeature()) {
-        windowClass.on('windowRectChange', (option) => {
+        const rectChangeCallback = (option: window.RectChangeOptions) => {
           this.nativeContext.OnWindowRectChange(windowInfo.id, option.rect, option.reason.valueOf());
-        });
+        };
+        if (IsGlobalPositionDisabled()) {
+          windowClass.on('windowRectChange', rectChangeCallback);
+        } else {
+          windowClass.on('rectChangeInGlobalDisplay', rectChangeCallback);
+        }
       }
 
       this.moveSubWindow(windowClass, bounds.left, bounds.top, parentId);
@@ -368,6 +431,28 @@ export class SubWindowAdapter extends BaseAdapter {
         }
         if (this.pendingShows.get(id) !== showRequest) {
           return;
+        }
+        if (subWindowType === SubWindowType.kBubble) {
+          windowClass.setWindowBackgroundColor('#00FFFFFF');
+          if (deviceInfo.sdkApiVersion >= 17) {
+            windowClass.setWindowShadowRadius(0);
+            if (deviceInfo.sdkApiVersion >= 20 || !this.deviceInfoAdapter.isNormalWindowMode()) {
+              windowClass.setWindowCornerRadius(0);
+            }
+          }
+
+          if (deviceInfo.sdkApiVersion >= 18) {
+            let zLevel = 0;
+            if (upperParentId) {
+              let parentZLevel = this.getWindow(upperParentId)?.getSubWindowZLevel();
+              if (parentZLevel !== undefined) {
+                zLevel = parentZLevel + 1 <= 10000 ? (parentZLevel + 1) : 10000;
+              }
+            }
+            windowClass.setSubWindowZLevel(zLevel).catch((err: BusinessError) => {
+              LogUtil.error(TAG, 'Failed to set sub window zLevel. Cause: ' + JSON.stringify(err));
+            });
+          }
         }
         windowClass.setWindowFocusable(focusable)
           .then(() => {
@@ -393,7 +478,7 @@ export class SubWindowAdapter extends BaseAdapter {
         });
       });
     } catch (exception) {
-      LogUtil.error(TAG,'[ohoswindow] Failed to create sub window. Cause: ' + JSON.stringify(exception));
+      LogUtil.error(TAG, '[ohoswindow] Failed to create sub window. Cause: ' + JSON.stringify(exception));
     }
   }
 
@@ -410,8 +495,8 @@ export class SubWindowAdapter extends BaseAdapter {
   }
 
   private moveSubWindow(windowClass: window.Window, x: number, y: number, parentId: string) {
-    if (deviceInfo.sdkApiVersion >= 15) {
-      let displayId : number | undefined;
+    if (deviceInfo.sdkApiVersion >= 15 && IsGlobalPositionDisabled()) {
+      let displayId: number | undefined;
       let mainWindow = this.getParentWindow(parentId);
       if (mainWindow) {
         const prop = mainWindow.getWindowProperties();
@@ -432,6 +517,19 @@ export class SubWindowAdapter extends BaseAdapter {
         LogUtil.error(TAG, `Failed to move the window. Cause code: ${exception.code},
           message: ${exception.message}, display id: ${displayId}`);
       }
+    } else if (deviceInfo.sdkApiVersion >= 20 && !IsGlobalPositionDisabled()) {
+      try {
+        let promise = windowClass.moveWindowToGlobalDisplay(x, y);
+        promise.then(() => {
+          LogUtil.info(TAG, `Succeeded in moving the window`);
+        }).catch((err: BusinessError) => {
+          LogUtil.error(TAG, `Failed to move the window. Cause code: ${err.code},
+            message: ${err.message}`);
+        });
+      } catch (exception) {
+        LogUtil.error(TAG, `Failed to move the window. Cause code: ${exception.code},
+          message: ${exception.message}`);
+      }
     } else {
       windowClass.moveWindowTo(x, y, (err) => {
         if (err.code) {
@@ -446,7 +544,7 @@ export class SubWindowAdapter extends BaseAdapter {
     this.pendingShows.delete(id);
     const index = this.subWindowList.findIndex(item => item?.id === id);
     if (index === -1) {
-      LogUtil.error(TAG, 'Failed to find and cancel SubWindow, id' + id);
+      LogUtil.error(TAG, 'Failed to find and cancel SubWindow, id: ' + id);
       return;
     }
     const item = this.subWindowList[index];
@@ -500,6 +598,7 @@ export class SubWindowAdapter extends BaseAdapter {
             LogUtil.error(TAG, 'Global cache is inconsistent with cache of ' + oldest.parentId);
           }
         }
+        this.subWindowManager.removeSubWindow(oldest.parentId, oldest.id);
         oldest.subWindow.destroyWindow().catch((err: BusinessError) => {
           LogUtil.error(TAG, 'Failed to destroy the subWindow. Cause:' + JSON.stringify(err));
         });
@@ -547,6 +646,10 @@ export class SubWindowAdapter extends BaseAdapter {
       return;
     }
     let windowClass = item.subWindow;
+    if (this.isRelativeBoundsSet[id]) {
+      windowClass?.setRelativePositionToParentWindowEnabled(false);
+      this.isRelativeBoundsSet[id] = false;
+    }
     try {
       windowClass.resize(r.width, r.height, (err) => {
         if (err.code) {
@@ -680,5 +783,139 @@ export class SubWindowAdapter extends BaseAdapter {
       LogUtil.warn(TAG, 'Failed to get window name');
     }
     return "";
+  }
+
+  @LogMethod
+  SetRelativeBounds(id: string, relativeBounds: WindowBound, isSizeChanged: boolean) {
+    try {
+      const item = this.findSubWindow(id);
+      if (item == undefined) {
+        LogUtil.error(TAG, 'Failed to find and set SubWindow relative bounds, id: ' + id);
+        return;
+      }
+      let windowClass = item.subWindow;
+
+      if (isSizeChanged) {
+        if (this.isRelativeBoundsSet[id]) {
+          windowClass.setRelativePositionToParentWindowEnabled(false);
+          this.isRelativeBoundsSet[id] = false;
+        }
+        windowClass.resize(relativeBounds.width, relativeBounds.height);
+      }
+      windowClass.setRelativePositionToParentWindowEnabled(true, window.WindowAnchor.TOP_START, relativeBounds.left, relativeBounds.top);
+      this.isRelativeBoundsSet[id] = true;
+    } catch (exception) {
+      LogUtil.error(TAG, 'Failed to find the Window. Cause: ' + JSON.stringify(exception));
+    }
+  }
+
+  getWindowsByCoordinate(coordinate: PointCoordinate,
+                         callback: (windowIds: Array<string>) => void) {
+    let windowIds = new Array<string>();
+    if (deviceInfo.sdkApiVersion >= 14) {
+      try {
+        window.getWindowsByCoordinate(coordinate.displayId, 0,
+          coordinate.x, coordinate.y).then((windows) => {
+          for (let win of windows) {
+            let windowId = this.getWindowId(win);
+            if (windowId) {
+              windowIds.push(windowId);
+            }
+          }
+          callback(windowIds);
+        }).catch((err: BusinessError) => {
+          LogUtil.error(TAG, 'getWindowsByCoordinate fail, Cause: ' + JSON.stringify(err));
+          callback(windowIds);
+        });
+      } catch (err) {
+        LogUtil.error(TAG, 'getWindowsByCoordinate fail, Cause:' + JSON.stringify(err));
+        callback(windowIds);
+      }
+    } else {
+      LogUtil.error(TAG, 'getWindowsByCoordinate fail, sdkApiVersion is less than 14');
+      callback(windowIds);
+    }
+  }
+
+  private getWindowId(windowClass: window.Window): string | undefined {
+    let windowId: string | undefined;
+    windowId = this.abilityManager.getWindowIdByOriginWindow(windowClass.getWindowProperties().id);
+    if (!windowId) {
+      windowId = this.systemFloatingWindowManager.getWindowId(windowClass);
+    }
+    if (!windowId) {
+      windowId = this.subWindowManager.getWindowId(windowClass);
+    }
+    return windowId;
+  }
+
+  private getWindow(windowId: string): window.Window | undefined {
+    let windowClass = this.abilityManager.getProxy(windowId)?.getWindow();
+    if (!windowClass) {
+      windowClass = this.systemFloatingWindowManager.getWindow(windowId);
+    }
+    if (!windowClass) {
+      windowClass = this.subWindowManager.getWindow(windowId);
+    }
+    return windowClass;
+  }
+
+  @LogMethod
+  setBoundsSync(id: string, 
+                r: WindowBound,
+                callback: (bounds: WindowBound | undefined) => void) {
+    const item = this.findSubWindow(id);
+    if (item == undefined) {
+      callback(undefined);
+      LogUtil.error(TAG, 'Failed to find and set SubWindow bounds, id: ' + id);
+      return;
+    }
+    let windowClass = item.subWindow;
+
+    try {
+      const promise = IsGlobalPositionDisabled() ?
+        windowClass.moveWindowToAsync(r.left, r.top) :
+        windowClass.moveWindowToGlobalDisplay(r.left, r.top);
+      promise.then(() => {
+          if (!windowClass) {
+            callback(undefined);
+            LogUtil.error(TAG, 'resize the SubWindow failed, window_id:' + id);
+            return;
+          }
+          windowClass.resizeAsync(r.width, r.height)
+            .then(() => {
+              if (!windowClass) {
+                callback(undefined);
+                LogUtil.error(TAG, 'windowBoundsChange callback failed, window_id:' + id);
+                return;
+              }
+              this.windowBoundsChange(windowClass, callback);
+            })
+            .catch((err: BusinessError) => {
+              callback(undefined);
+              LogUtil.error(TAG, 'Failed to change the SubWindow size. Cause:' + JSON.stringify(err));
+            });
+        })
+        .catch((err: BusinessError) => {
+          callback(undefined);
+          LogUtil.error(TAG, 'Failed to move the SubWindow. Cause:' + JSON.stringify(err));
+        });
+    } catch (exception) {
+      callback(undefined);
+      LogUtil.error(TAG, 'move the SubWindow exception. Cause:' + JSON.stringify(exception));
+    }
+  }
+
+  private windowBoundsChange(windowClass: window.Window,
+    callback: (bounds: WindowBound | undefined) => void) {
+    const prop = windowClass.getWindowProperties();
+    const rect = getValidWindowRect(prop);
+    let windowBound: WindowBound = {
+      left: rect.left + prop.drawableRect.left,
+      top: rect.top + prop.drawableRect.top,
+      width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+      height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
+    };
+    callback(windowBound);
   }
 }

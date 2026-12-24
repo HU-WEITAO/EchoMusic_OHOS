@@ -36,8 +36,10 @@ function setFullscreen(id: number) {
   implAppWindowAdapter().setFullscreen(id);
 }
 
-function setBounds(id: number, bounds: WindowBound) {
-  implAppWindowAdapter().setBounds(id, bounds);
+function setBounds(id: number,
+                   bounds: WindowBound,
+                   callback: (bounds: WindowBound | undefined) => void) {
+  implAppWindowAdapter().setBounds(id, bounds, callback);
 }
 
 function setEnabled(enable: boolean, id: number): boolean {
@@ -167,6 +169,10 @@ function getWindowId(id: number): number {
   return implAppWindowAdapter().getWindowId(id);
 }
 
+function SetPrepareRelaunch(relaunching: boolean) {
+  implAppWindowAdapter().SetPrepareRelaunch(relaunching);
+}
+
 export class AppWindowAdapterBind {
   static bind() {
     JsBindingUtils.bindFunction("AppWindow.CreateWindow", createWindow);
@@ -205,5 +211,6 @@ export class AppWindowAdapterBind {
     JsBindingUtils.bindFunction("AppWindow.SetResizable", setResizable);
     JsBindingUtils.bindFunction("AppWindow.SetFocusable", setFocusable);
     JsBindingUtils.bindFunction("AppWindow.GetWindowId", getWindowId);
+    JsBindingUtils.bindFunction("AppWindow.SetPrepareRelaunch", SetPrepareRelaunch);
   }
 }

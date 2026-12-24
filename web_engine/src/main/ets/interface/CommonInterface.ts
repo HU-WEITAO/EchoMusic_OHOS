@@ -338,7 +338,9 @@ export interface NewWindowParam {
   app_id: string,
   status: WindowStatus,
   window_limit: WinLimits,
-  display_id: number
+  display_id: number,
+  sub_window_type: SubWindowType,
+  upper_parent_id: string
 }
 
 export interface ISubWindowInfo {
@@ -346,6 +348,7 @@ export interface ISubWindowInfo {
   parentId: string,
   subWindow: window.Window,
   localStorage: LocalStorage,
+  subWindowType: SubWindowType
 }
 
 export interface DesktopShortcut {
@@ -454,3 +457,8 @@ export enum AdapterType {
   kSubWindow,
   kSystemFloatingWindow,
 }
+
+export enum SubWindowType {
+  kPopup = 0,
+  kBubble,
+};

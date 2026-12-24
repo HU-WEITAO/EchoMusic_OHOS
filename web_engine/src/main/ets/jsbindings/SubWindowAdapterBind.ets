@@ -5,7 +5,7 @@
 import JsBindingUtils from '../utils/JsBindingUtils';
 import Inject from '../common/InjectModule';
 import lazy { SubWindowAdapter } from '../adapter/SubWindowAdapter';
-import type { NewWindowParam, WindowBound } from '../interface/CommonInterface';
+import type { NewWindowParam, WindowBound, PointCoordinate } from '../interface/CommonInterface';
 
 function implSubWindowAdapter(): SubWindowAdapter {
   return Inject.getOrCreate(SubWindowAdapter);
@@ -72,6 +72,21 @@ function reuseSubWindow(param: NewWindowParam): string {
   return implSubWindowAdapter().reuseSubWindow(param);
 }
 
+function SetRelativeBounds(id: string, r: WindowBound, isSizeChanged: boolean) {
+  implSubWindowAdapter().SetRelativeBounds(id, r, isSizeChanged);
+}
+
+function GetWindowsByCoordinate(coordinate: PointCoordinate,
+  callback: (windowIds: Array<string>) => void) {
+  implSubWindowAdapter().getWindowsByCoordinate(coordinate, callback);
+}
+
+function setBoundsSync(id: string,
+                       r: WindowBound,
+                       callback: (bounds: WindowBound | undefined) => void) {
+  implSubWindowAdapter().setBoundsSync(id, r, callback);
+}
+
 export class SubWindowAdapterBind {
   static bind() {
     JsBindingUtils.bindFunction("SubWindow.Create", createSubWindow);
@@ -89,5 +104,8 @@ export class SubWindowAdapterBind {
     JsBindingUtils.bindFunction("SubWindow.GetOriginWindowId", getOriginWindowId);
     JsBindingUtils.bindFunction("SubWindow.SetWindowShadow", setWindowShadow);
     JsBindingUtils.bindFunction("SubWindow.ReuseSubWindow", reuseSubWindow);
+    JsBindingUtils.bindFunction("SubWindow.SetRelativeBounds", SetRelativeBounds);
+    JsBindingUtils.bindFunction("SubWindow.GetWindowsByCoordinate", GetWindowsByCoordinate);
+    JsBindingUtils.bindFunction("SubWindow.SetBoundsSync", setBoundsSync);
   }
 }

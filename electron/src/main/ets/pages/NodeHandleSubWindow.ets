@@ -29,8 +29,7 @@
  
 import { WebNodeHandleSubWindow } from 'web_engine';
  
-let subStorage = LocalStorage.getShared();
-@Entry(subStorage)
+@Entry({ useSharedStorage: true })
 @Component
 struct NodeHandleSubWindow {
   @LocalStorageLink('windowOpacity') windowOpacity: number = 1;

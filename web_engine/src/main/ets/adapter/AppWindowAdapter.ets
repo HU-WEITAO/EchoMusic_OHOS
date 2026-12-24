@@ -22,9 +22,10 @@ import { ContextAdapter } from './ContextAdapter';
 import { DeviceInfoAdapter } from "../adapter/DeviceInfoAdapter";
 import { NativeThemeAdapter } from './NativeThemeAdapter';
 import { NodeHandleManager } from '../common/NodeHandleManager';
-import { kTitleBarHeightVP, PAD_HIDE_SYSTEM_CAPTION_BUTTONS } from '../common/Constants';
+import { kTitleBarHeightVP } from '../common/Constants';
 import { WindowStyle } from '../common/WindowStyle';
 import CheckEmptyUtils from '../utils/CheckEmptyUtils';
+import { IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 const TAG: string = 'AppWindow';
 
@@ -48,6 +49,7 @@ export class AppWindowAdapter extends BaseAdapter {
   private loginWindowRequestedVisible: boolean = false;
   private loginWindowAccountUeaActive: boolean = false;
   private loginWindowBounds: WindowBound | null = null;
+  private prepareRelaunch: boolean = false;
 
   constructor(
     @inject(AbilityManager) abilityManager: AbilityManager,
@@ -166,11 +168,26 @@ export class AppWindowAdapter extends BaseAdapter {
     if (param.display_id !== 0) {
       options.displayId = param.display_id;
     }
+    if (!IsGlobalPositionDisabled()) {
+      try {
+        const relativePos =
+          display.convertGlobalToRelativeCoordinate({ x: options.windowLeft, y: options.windowTop });
+        options.windowLeft = relativePos.position.x;
+        options.windowTop = relativePos.position.y;
+        options.displayId = relativePos.displayId;
+      } catch (err) {
+        LogUtil.error(TAG, '[ohoswindow] Failed convertGlobalToRelativeCoordinate. Cause:' + JSON.stringify(err));
+      }
+    }
     LaunchHelper.LaunchWithOptions(this.ctxAdapter.getActiveContext(), want, options, true);
   }
 
   @LogMethod
   closeWindow(id: number) {
+    if (this.prepareRelaunch) {
+      LogUtil.info(TAG, 'Prevent UIAbility from being closed to relaunch the app');
+      return;
+    }
     this.hiddenByElectron.delete(id);
     this.windowButtonVisibility.delete(id);
     let proxy = this.abilityManager.getProxy(id);
@@ -215,6 +232,7 @@ export class AppWindowAdapter extends BaseAdapter {
           setTimeout(() => this.tryHideAbility(id, attempt + 1), delay);
           return;
         }
+        // Without a status bar item the platform rejects hideAbility(16000067).
         // A main Window has no hideWindow API; minimize it as a compatibility fallback.
         LogUtil.warn(TAG, 'hideAbility failed, falling back to minimize, id: ' + id +
           ', cause: ' + JSON.stringify(err));
@@ -287,10 +305,20 @@ export class AppWindowAdapter extends BaseAdapter {
   }
 
   @LogMethod
-  setBounds(id: number, bounds: WindowBound) {
+  setBounds(id: number,
+            bounds: WindowBound,
+            callback: (bounds: WindowBound | undefined) => void) {
     let windowClass = this.getWindow(id);
     if (!windowClass) {
+      callback(undefined);
       LogUtil.error(TAG, 'Failed to obtain the main window.');
+      return;
+    }
+
+    if (windowClass.getWindowStatus() === window.WindowStatusType.MAXIMIZE ||
+      windowClass.getWindowStatus() === window.WindowStatusType.FULL_SCREEN) {
+      callback(undefined);
+      LogUtil.error(TAG, 'main window is MAXIMIZE or FULL_SCREEN.');
       return;
     }
 
@@ -303,25 +331,38 @@ export class AppWindowAdapter extends BaseAdapter {
     bounds.height = bounds.height + xComBorder + xComTop;
 
     try {
-      if (windowClass.getWindowStatus() !== window.WindowStatusType.MAXIMIZE &&
-        windowClass.getWindowStatus() !== window.WindowStatusType.FULL_SCREEN) {
-        windowClass.moveWindowToAsync(bounds.left, bounds.top)
-          .then(() => {
-            if (windowClass?.getWindowStatus() !== window.WindowStatusType.MAXIMIZE &&
-              windowClass?.getWindowStatus() !== window.WindowStatusType.FULL_SCREEN) {
-              windowClass?.resizeAsync(bounds.width, bounds.height)
-                .catch((err: BusinessError) => {
-                  LogUtil.error(TAG,
-                    'Failed to change the window size. Cause:' + JSON.stringify(err) + ' window status:' +
-                    windowClass?.getWindowStatus());
-                });
-            }
-          }).catch((err: BusinessError) => {
+      const promise = IsGlobalPositionDisabled() ?
+        windowClass.moveWindowToAsync(bounds.left, bounds.top) :
+        windowClass.moveWindowToGlobalDisplay(bounds.left, bounds.top);
+      promise.then(() => {
+          if (!windowClass) {
+            callback(undefined);
+            LogUtil.error(TAG, 'resize the window failed, window_id:' + id);
+            return;
+          }
+          windowClass.resizeAsync(bounds.width, bounds.height)
+            .then(() => {
+              if (!windowClass) {
+                callback(undefined);
+                LogUtil.error(TAG, 'windowBoundsChange callback failed, window_id:' + id);
+                return;
+              }
+              this.windowBoundsChange(windowClass, callback);
+            })
+            .catch((err: BusinessError) => {
+              callback(undefined);
+              LogUtil.error(TAG,
+                'Failed to change the window size. Cause:' + JSON.stringify(err) + ' window status:' +
+                  windowClass?.getWindowStatus());
+            });
+        })
+        .catch((err: BusinessError) => {
+          callback(undefined);
           LogUtil.error(TAG, 'Failed to move the window. Cause:' + JSON.stringify(err) + ' window status:' +
-          windowClass?.getWindowStatus());
+            windowClass?.getWindowStatus());
         });
-      }
     } catch (exception) {
+      callback(undefined);
       LogUtil.error(TAG, 'move the window exception. Cause:' + JSON.stringify(exception));
     }
   }
@@ -379,20 +420,6 @@ export class AppWindowAdapter extends BaseAdapter {
     let windowClass = this.getWindow(id);
     if (!windowClass) {
       LogUtil.warn(TAG, `Window is not ready when setting title button visibility, id: ${id}.`);
-      return;
-    }
-    // 平板：系统三键与应用自绘标题栏按钮重叠，前端运行期也不允许把它们
-    // 重新打开。与 WebAbility.applySystemCaptionButtonPolicy 配套的第二道闸
-    // （那边管窗口创建与形态变化，这边管前端主动调用）。
-    // ★ 判据只判 deviceType，不要用系统设置键（23 节初版因此静默失效）。
-    if (PAD_HIDE_SYSTEM_CAPTION_BUTTONS && visible && deviceInfo.deviceType === 'tablet') {
-      this.windowButtonVisibility.set(id, false);
-      LogUtil.info(TAG, 'pad policy: ignore SetWindowButtonVisibility(true)');
-      try {
-        windowClass.setWindowTitleButtonVisible(false, false, false);
-      } catch (exception) {
-        LogUtil.error(TAG, 'pad policy: hide caption buttons failed: ' + JSON.stringify(exception));
-      }
       return;
     }
     if (this.ctxAdapter.isPadNormalModel()) {
@@ -519,18 +546,11 @@ export class AppWindowAdapter extends BaseAdapter {
   @LogMethod
   setUseNativeFrame(id: number, useNativeFrame: boolean) {
     let windowClass = this.getWindow(id);
-    // 平板：本应用自绘标题栏，禁止前端重新打开系统装饰栏与三键，
-    // 否则右上角又会出现两组按钮。其他形态保持官方原逻辑。
-    let effectiveNativeFrame: boolean = useNativeFrame;
-    if (PAD_HIDE_SYSTEM_CAPTION_BUTTONS && useNativeFrame && deviceInfo.deviceType === 'tablet') {
-      effectiveNativeFrame = false;
-      LogUtil.info(TAG, 'pad policy: ignore setUseNativeFrame(true) - app draws its own title bar');
-    }
     try {
-      windowClass?.setWindowDecorVisible(effectiveNativeFrame);
+      windowClass?.setWindowDecorVisible(useNativeFrame);
       if (!this.ctxAdapter.isPadNormalModel()) {
-        windowClass?.setWindowTitleButtonVisible(effectiveNativeFrame, effectiveNativeFrame, effectiveNativeFrame);
-        windowClass?.setWindowTitleMoveEnabled(effectiveNativeFrame);
+        windowClass?.setWindowTitleButtonVisible(useNativeFrame, useNativeFrame, useNativeFrame);
+        windowClass?.setWindowTitleMoveEnabled(useNativeFrame);
       } else {
         LogUtil.info(TAG, 'tablet free multi-window model is disabled');
       }
@@ -1074,5 +1094,22 @@ export class AppWindowAdapter extends BaseAdapter {
       return;
     }
     this.applyShadow(windowClass, id, hasShadow);
+  }
+
+  SetPrepareRelaunch(relaunching: boolean): void {
+    this.prepareRelaunch = relaunching;
+  }
+
+  private windowBoundsChange(windowClass: window.Window,
+    callback: (bounds: WindowBound | undefined) => void) {
+    const prop = windowClass.getWindowProperties();
+    const rect = getValidWindowRect(prop);
+    let windowBound: WindowBound = {
+      left: rect.left + prop.drawableRect.left,
+      top: rect.top + prop.drawableRect.top,
+      width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+      height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
+    };
+    callback(windowBound);
   }
 };

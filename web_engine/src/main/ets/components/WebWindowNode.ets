@@ -13,6 +13,7 @@ import { typeNode as TypedNode, NodeController, FrameNode } from '@ohos.arkui.no
 import { DragParamManager } from '../common/DragParamManager';
 import { window } from '@kit.ArkUI';
 import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import { getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 interface ComponentConfig {
   moduleName: string,
@@ -84,11 +85,12 @@ class WindowNodeController extends NodeController {
 
     let prop = this.config.window?.getWindowProperties();
     if (prop) {
+      const rect = getValidWindowRect(prop);
       let windowRect: WindowBound = {
-        left: prop.windowRect.left,
-        top: prop.windowRect.top,
-        width: prop.windowRect.width,
-        height: prop.windowRect.height
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
       }
 
       let drawableRect: WindowBound = {
@@ -106,19 +108,29 @@ class WindowNodeController extends NodeController {
 
 @Component
 export struct WebWindowNode {
-  @LocalStorageLink('xcomponentId') xComponentId: string = '';
-  @LocalStorageLink('startUri') startUri: string = '';
-  @LocalStorageLink('window') window: window.Window | undefined = undefined;
-  @LocalStorageLink('cmdArgs') cmdArgs: string[] = [];
+  @State xComponentId: string = '';
+  @State startUri: string = '';
+  @State window: window.Window | undefined = undefined;
+  @State cmdArgs: string[] = [];
   private XCOMPONENT_NAME: string = 'xcomponent';
-  private MODULE_NAME: string = this.xComponentId + ':' + this.XCOMPONENT_NAME;
+  private MODULE_NAME: string = '';
   private dragDropAdapter: DragDropAdapter = Inject.get(DragDropAdapter);
   private nativeContext: NativeContext = JsBindingUtils.getNativeContext(ContextType.kMainProcess);
   private multiInputAdapter: MultiInputAdapter = Inject.get(MultiInputAdapter);
   private dragParamManager = Inject.get(DragParamManager);
 
-  private windowNodeController: WindowNodeController =
-    new WindowNodeController({
+  private windowNodeController: WindowNodeController | null = null;
+
+  aboutToAppear() {
+    const sharedStorage = this.getUIContext().getSharedLocalStorage();
+    if (sharedStorage) {
+      this.xComponentId = sharedStorage.get<string>('xcomponentId') || '';
+      this.startUri = sharedStorage.get<string>('startUri') || '';
+      this.window = sharedStorage.get<window.Window>('window') || undefined;
+      this.cmdArgs = sharedStorage.get<string[]>('cmdArgs') || [];
+    }
+    this.MODULE_NAME = this.xComponentId + ':' + this.XCOMPONENT_NAME;
+    this.windowNodeController = new WindowNodeController({
       moduleName: this.MODULE_NAME,
       xComponentId: this.xComponentId,
       uri: this.startUri,
@@ -126,8 +138,6 @@ export struct WebWindowNode {
       cmdArgs: this.cmdArgs,
       window: this.window
     });
-
-  aboutToAppear() {
     this.dragParamManager.addDragContextData({
       id: this.xComponentId,
       uiContext: this.getUIContext(),
@@ -141,7 +151,7 @@ export struct WebWindowNode {
   }
 
   build() {
-    NodeContainer(this.windowNodeController)
+    NodeContainer(this.windowNodeController!)
       .gesture(
         PanGesture({ direction: PanDirection.Vertical | PanDirection.Horizontal, distance: 1 })
           .onActionStart((event: GestureEvent) => {
@@ -175,8 +185,8 @@ export struct WebWindowNode {
       .onDragMove((event?: DragEvent) => {
         let windowX = event?.getWindowX();
         let windowY = event?.getWindowY();
-        windowX = this.getUIContext().vp2px(windowX);
-        windowY = this.getUIContext().vp2px(windowY);
+        windowX = vp2px(windowX);
+        windowY = vp2px(windowY);
         this.dragDropAdapter.dragMove(this.xComponentId, windowX, windowY);
       })
       .onDragLeave(() => {

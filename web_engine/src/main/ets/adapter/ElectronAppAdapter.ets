@@ -132,8 +132,6 @@ export class ElectronAppAdapter extends BaseAdapter {
     // 不能直接写系统自启列表，只能把用户带到设置页手动允许。
     // 老版本系统不认识这个 uri 时退回「应用详情页」，用户仍可从那里进启动管理。
     const want: Want = {
-      bundleName: 'com.huawei.hmos.settings',
-      abilityName: 'com.huawei.hmos.settings.MainAbility',
       uri: 'pc_app_setup_settings'
     };
     try {

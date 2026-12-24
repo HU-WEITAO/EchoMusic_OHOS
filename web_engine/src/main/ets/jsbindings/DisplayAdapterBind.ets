@@ -35,6 +35,10 @@ function getFontSizeScale(): number {
   return implDisplayAdapter().getFontSizeScale();
 }
 
+function setGlobalPositionEnabled(enable: boolean) {
+  implDisplayAdapter().setGlobalPositionEnabled(enable);
+}
+
 export class DisplayAdapterBind {
   static bind() {
     JsBindingUtils.bindFunction('OhosDisplayAdapter.GetPrimaryDisplay', getPrimaryDisplay);
@@ -43,5 +47,6 @@ export class DisplayAdapterBind {
     JsBindingUtils.bindFunction('OhosDisplayAdapter.registerAvailableAreaMonitor', registerAvailableAreaMonitor);
     JsBindingUtils.bindFunction('OhosDisplayAdapter.getFontSizeScale', getFontSizeScale);
     JsBindingUtils.bindFunction('OhosDisplayAdapter.GetDisplayBrightnessInfo', getBrightnessInfo);
+    JsBindingUtils.bindFunction('OhosDisplayAdapter.setGlobalPositionEnabled', setGlobalPositionEnabled);
   }
 }

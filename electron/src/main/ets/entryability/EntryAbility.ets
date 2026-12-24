@@ -21,6 +21,7 @@ import { wantAgent, WantAgent } from '@kit.AbilityKit';
 
 import { WebAbility } from 'web_engine';
 import { PlaybackCaptureService } from './PlaybackCaptureService';
+import { UsbAudioExclusiveService } from '../usb/UsbAudioExclusive';
 import { queryAutoStartupStatus } from '../utils/AutoStartupBridge';
 
 /** 原生层 → ArkTS：播放状态外发事件（JSON 数据） */
@@ -171,6 +172,12 @@ export default class EntryAbility extends WebAbility {  private mediaSession: AV
   // 经沙箱文件取回 PCM（见 PlaybackCaptureService 头部说明）。
   private captureService: PlaybackCaptureService | undefined = undefined;
 
+  // ---- USB 独占输出（claimInterfaceExclusive + 等时传输）----
+  // 设置页「独占音频设备」在鸿蒙上走这里：绕开系统音频框架独占外接 DAC，
+  // 由应用侧把 PCM 直接送到 USB 等时端点。壳层只负责设备枚举、独占占用、
+  // alt setting / 采样率协商与 fd 交接，PCM 与 URB 在播放器原生侧完成。
+  private usbExclusiveService: UsbAudioExclusiveService | undefined = undefined;
+
   onConfigurationUpdate(config: Configuration) {
     super.onConfigurationUpdate(config);
     // 系统深浅色切换 → 实时同步主进程（窗口背景 / 渲染层主题跟随）
@@ -212,6 +219,14 @@ export default class EntryAbility extends WebAbility {  private mediaSession: AV
     this.startHiddenWanted = this.readStartMinimized();
     this.setupPadModeObserver();
     this.setupAutoStartupSync();
+    try {
+      this.usbExclusiveService = new UsbAudioExclusiveService(() => this.getCommandDir());
+      this.usbExclusiveService.start();
+    } catch (e) {
+      this.usbExclusiveService = undefined;
+      hilog.error(0x0000, TAG,
+        `create usb exclusive service failed: ${(e as BusinessError).message}`);
+    }
   }
 
   /**
@@ -1622,6 +1637,16 @@ export default class EntryAbility extends WebAbility {  private mediaSession: AV
         hilog.warn(0x0000, TAG, `release capture service failed: ${(e as BusinessError).message}`);
       }
       this.captureService = undefined;
+    }
+    // USB 独占占用必须显式释放：否则其他应用与系统音频服务
+    // 直到进程消失前都拿不到这个接口（表现为"插着 DAC 但系统没声音"）
+    if (this.usbExclusiveService) {
+      try {
+        this.usbExclusiveService.stop();
+      } catch (e) {
+        hilog.warn(0x0000, TAG, `stop usb exclusive failed: ${(e as BusinessError).message}`);
+      }
+      this.usbExclusiveService = undefined;
     }
     this.continuousTaskSyncPending = false;
     await this.stopContinuousTask();

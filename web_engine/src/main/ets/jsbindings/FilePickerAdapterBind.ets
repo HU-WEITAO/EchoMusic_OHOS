@@ -19,6 +19,10 @@ function showDirDocumentViewPicker(file_access_persist: boolean, callback: (path
   implFilePickerAdapter().showDirDocumentViewPicker(file_access_persist, callback);
 }
 
+function authorizeResourceDirPicker(dirUri: string, callback: (success: boolean) => void) {
+  implFilePickerAdapter().authorizeResourceDirPicker(dirUri, callback);
+}
+
 function showSaveAsDocumentViewPicker(params: SaveAsDialogParams, callback: (path: string) => void) {
   implFilePickerAdapter().showSaveAsDocumentViewPicker(params, callback);
 }
@@ -32,6 +36,7 @@ export class FilePickerAdapterBind {
   static bind() {
     JsBindingUtils.bindFunction("FilePickerAdapter.ShowDocumentViewPicker", showDocumentViewPicker);
     JsBindingUtils.bindFunction("FilePickerAdapter.ShowDirDocumentViewPicker", showDirDocumentViewPicker);
+    JsBindingUtils.bindFunction("FilePickerAdapter.AuthorizeResourceDirPicker", authorizeResourceDirPicker);
     JsBindingUtils.bindFunction("FilePickerAdapter.ShowSaveAsDocumentViewPicker", showSaveAsDocumentViewPicker);
     JsBindingUtils.bindFunction("FilePickerAdapter.ShowInstallationPackageDialog", showInstallationPackageDialog);
   }

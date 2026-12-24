@@ -34,8 +34,10 @@ import { NodeContent, window } from '@kit.ArkUI';
 import { CommandType, ConfigData, ContextType } from '../common/Constants';
 import { NodeHandleManager } from '../common/NodeHandleManager';
 import Inject from '../common/InjectModule';
+import { AbilityManager } from '../common/AbilityManager';
 import { ContextAdapter } from '../adapter/ContextAdapter';
 import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import { getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 @Component
 export struct WebNodeHandleWindow {
@@ -80,6 +82,7 @@ export struct WebNodeHandleWindow {
   }
  
   aboutToDisappear(): void {
+    Inject.get(AbilityManager).removeMessageBox(this.xComponentId);
     this.nativeContext.OnContentUnloaded(this.abilityId, this.originWindowId, this.xComponentId);
     this.nodeHandleManager.removeNodeContent(this.xComponentId);
   }
@@ -95,11 +98,12 @@ export struct WebNodeHandleWindow {
  
     let prop = this.window?.getWindowProperties();
     if (prop) {
+      const rect = getValidWindowRect(prop);
       let windowRect: WindowBound = {
-        left: prop.windowRect.left,
-        top: prop.windowRect.top,
-        width: prop.windowRect.width,
-        height: prop.windowRect.height
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
       }
 
       let drawableRect: WindowBound = {

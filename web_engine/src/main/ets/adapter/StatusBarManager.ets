@@ -44,11 +44,12 @@ interface MenuRawData {
 export class StatusBarManagerAdapter extends BaseAdapter {
   private TITLE: string = '';
   private isCreated: boolean = false;
-  private lastToolTips: string = '';
   private quickOperationHeight: number = 100;
   private leftClickCallback: Function | undefined;
   private rightMenuCallback: Function | undefined;
   private ctxAdapter: ContextAdapter;
+  /** 上一次下发的悬停提示，用于去重（系统对高频重复下发会报频繁调用） */
+  private lastToolTips: string = '';
 
   constructor(
     @inject(ContextAdapter) ctxAdapter: ContextAdapter
@@ -57,17 +58,8 @@ export class StatusBarManagerAdapter extends BaseAdapter {
     this.ctxAdapter = ctxAdapter;
   }
 
-  /**
-   * 状态栏常驻图标由 electron 模块的 EntryAbility.setupStatusBarIcon() 提供：
-   * 它从 resources/rawfile 读取官方规范的 24vp × 24vp 双色纯色音符
-   * （statusbar_icon_white.png / statusbar_icon_black.png）后调用
-   * addToStatusBar。Electron 40 在鸿蒙上仍会用空 NativeImage 调本方法，
-   * 那条链路失败属于 1.3 起的既有行为，不能在这里再补一次 addToStatusBar，
-   * 否则同一个 bundle 会重复注册状态栏 item 和点击事件。
-   */
-
-  @LogMethod
-SetImage(
+@LogMethod
+async SetImage(
   whiteWidth: number,
   whiteHeight: number,
   whiteIconBuffer: ArrayBuffer,
@@ -144,13 +136,13 @@ SetImage(
 
   @LogMethod
   SetToolTips(tooltips: string) {
-    // Electron 40 会高频重复下发同一个 tooltip，系统侧会报
-    // "updateStatusBarHoverTips is called frequently"，这里做一次去重。
-    if (tooltips === this.lastToolTips) {
-      return;
-    }
-    this.lastToolTips = tooltips;
     try {
+      // Electron 会高频重复下发同一个 tooltip，系统侧会报
+      // "updateStatusBarHoverTips is called frequently"，这里做一次去重。
+      if (tooltips === this.lastToolTips) {
+        return;
+      }
+      this.lastToolTips = tooltips;
       if (deviceInfo.sdkApiVersion >= 22) {
         statusBarManager.updateStatusBarHoverTips(this.ctxAdapter.getActiveContext(), tooltips);
       }
@@ -189,7 +181,6 @@ SetImage(
       try {
         statusBarManager.removeFromStatusBar(this.ctxAdapter.getActiveContext(), () => {
           this.isCreated = false;
-          this.lastToolTips = '';
           onCompleted && onCompleted(true);
         });
       } catch (err) {

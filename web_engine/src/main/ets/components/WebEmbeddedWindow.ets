@@ -17,21 +17,31 @@ import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 @Component
 export struct WebEmbeddedWindow {
   private static TAG: string = 'WebEmbeddedWindow';
-  @LocalStorageLink('xcomponentId') xComponentId: string = '';
-  @LocalStorageLink('startUri') startUri: string = '';
-  @LocalStorageLink('session') session: UIExtensionContentSession | undefined = undefined;
-  @LocalStorageLink('userData') userData: string = '';
-  @LocalStorageLink('window') embeddedWindow: window.Window | undefined = undefined;
-  @LocalStorageLink('cmdArgs') cmdArgs: string[] = [];
+  @State xComponentId: string = '';
+  @State startUri: string = '';
+  @State session: UIExtensionContentSession | undefined = undefined;
+  @State userData: string = '';
+  @State embeddedWindow: window.Window | undefined = undefined;
+  @State cmdArgs: string[] = [];
   private LIBRARY_NAME: string = 'adapter';
   private XCOMPONENT_NAME: string = 'xcomponent';
-  private MODULE_NAME: string = this.xComponentId + ':' + this.XCOMPONENT_NAME;
+  private MODULE_NAME: string = '';
   private dragDropAdapter: DragDropAdapter = Inject.get(DragDropAdapter);
   private nativeContext: NativeContext = JsBindingUtils.getNativeContext(ContextType.kMainProcess);
   private multiInputAdapter: MultiInputAdapter = Inject.get(MultiInputAdapter);
   private dragParamManager = Inject.get(DragParamManager);
 
   aboutToAppear(): void {
+    const sharedStorage = this.getUIContext().getSharedLocalStorage();
+    if (sharedStorage) {
+      this.xComponentId = sharedStorage.get<string>('xcomponentId') || '';
+      this.startUri = sharedStorage.get<string>('startUri') || '';
+      this.session = sharedStorage.get<UIExtensionContentSession>('session') || undefined;
+      this.userData = sharedStorage.get<string>('userData') || '';
+      this.embeddedWindow = sharedStorage.get<window.Window>('window') || undefined;
+      this.cmdArgs = sharedStorage.get<string[]>('cmdArgs') || [];
+    }
+    this.MODULE_NAME = this.xComponentId + ':' + this.XCOMPONENT_NAME;
     this.dragParamManager.addDragContextData({
       id: this.xComponentId,
       uiContext: this.getUIContext(),
@@ -84,8 +94,8 @@ export struct WebEmbeddedWindow {
       .onDragMove((event?: DragEvent) => {
         let windowX = event?.getWindowX();
         let windowY = event?.getWindowY();
-        windowX = this.getUIContext().vp2px(windowX);
-        windowY = this.getUIContext().vp2px(windowY);
+        windowX = vp2px(windowX);
+        windowY = vp2px(windowY);
         this.dragDropAdapter.dragMove(this.xComponentId, windowX, windowY);
       })
       .onDragLeave(() => {

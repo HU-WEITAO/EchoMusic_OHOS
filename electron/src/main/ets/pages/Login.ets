@@ -6,8 +6,7 @@ import { ILoginInfo, ILogin } from 'web_engine';
 import { QuickLoginButtonComponent, QuickLoginResult } from 'account_quick_login';
 
 
-let storage = LocalStorage.getShared();
-@Entry(storage)
+@Entry({ useSharedStorage: true })
 @Component
 struct Index {
   @LocalStorageLink('login') login: ILogin = {

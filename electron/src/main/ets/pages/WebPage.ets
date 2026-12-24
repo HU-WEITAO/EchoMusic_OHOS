@@ -77,8 +77,8 @@ export struct WebPage {
 
   aboutToAppear(): void {
     hilog.info(0x0000, 'testTag', 'aboutToAppear');
-    const params = router.getParams() as Record<string, string>;
-    this.webUrl = params.url ?? '';
+    const params = this.getUIContext().getRouter().getParams() as Record<string, string>;
+    this.webUrl = params?.url ?? '';
     hilog.info(0x0000, 'testTag', `webUrl: ${this.webUrl}`);
   }
 

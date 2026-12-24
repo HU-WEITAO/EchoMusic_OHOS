@@ -12,6 +12,7 @@ import LogUtil from '../utils/LogUtil';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { SystemFloatingWindowManager } from '../common/SystemFloatingWindowManager';
+import { SubWindowManager } from '../common/SubWindowManager';
 
 const TAG: string = 'Cursor';
 
@@ -19,20 +20,26 @@ const TAG: string = 'Cursor';
 export class CursorAdapter extends BaseAdapter {
   private abilityManager: AbilityManager;
   private systemFloatingWindowManager : SystemFloatingWindowManager;
+  private subWindowManager: SubWindowManager;
 
   constructor(
     @inject(AbilityManager) abilityManager: AbilityManager,
-    @inject(SystemFloatingWindowManager) systemFloatingWindowManager: SystemFloatingWindowManager
+    @inject(SystemFloatingWindowManager) systemFloatingWindowManager: SystemFloatingWindowManager,
+    @inject(SubWindowManager) subWindowManager: SubWindowManager
   ) {
     super();
     this.abilityManager = abilityManager;
     this.systemFloatingWindowManager = systemFloatingWindowManager;
+    this.subWindowManager = subWindowManager;
   }
 
   private getWindow(id: string | number) {
     let window = this.abilityManager.getProxy(id)?.getWindow();
     if (!window) {
       window = this.systemFloatingWindowManager.getWindow(id);
+    }
+    if (!window) {
+      window = this.subWindowManager.getWindow(id);
     }
     return window;
   }

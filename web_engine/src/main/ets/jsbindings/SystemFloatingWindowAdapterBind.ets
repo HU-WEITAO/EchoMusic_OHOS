@@ -21,8 +21,8 @@ function closeWindow(id: number) {
 
 function setBounds(id: number,
                    bounds: WindowBound,
-                   onCompleted: (ret: boolean) => void) {
-  implSystemFloatingWindowAdapter().setBounds(id, bounds, onCompleted);
+                   callback: (bounds: WindowBound | undefined) => void) {
+  implSystemFloatingWindowAdapter().setBounds(id, bounds, callback);
 }
 
 function setWindowLimits(minWidth: number, minHeight: number, maxWidth: number, maxHeight: number, id: number) {

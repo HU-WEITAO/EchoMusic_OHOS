@@ -17,6 +17,8 @@ import bundleManager from '@ohos.bundle.bundleManager';
 import { promptAction } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { kvManager, KVStoreInterface } from '../utils/KVStore';
+import { ContextAdapter } from './ContextAdapter';
+import { inject } from 'inversify';
 
 const TAG: string = 'WebAppAdapter';
 
@@ -41,6 +43,12 @@ const ERROR_CODES: ErrorCodeMap = new Map<number, LanguageMessages>([
 export class WebAppAdapter extends BaseAdapter {
   private moduleName: string = '';
   private bundleFlags = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_HAP_MODULE;
+  private ctxAdapter: ContextAdapter;
+
+  constructor(@inject(ContextAdapter) ctxAdapter: ContextAdapter) {
+    super();
+    this.ctxAdapter = ctxAdapter;
+  }
 
   private getErrorMessage(code: number): string {
     const errorInfo = ERROR_CODES.get(code);
@@ -51,7 +59,13 @@ export class WebAppAdapter extends BaseAdapter {
 
   @LogMethod
   async createDesktopShortcut(shortcut: DesktopShortcut, callback: Function) {
-    const uiContext = getContext(this) as common.UIAbilityContext;
+    let uiContext: common.UIAbilityContext | undefined;
+    try {
+      uiContext = this.ctxAdapter.getActiveProxy().getWindow()?.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (error) {
+      LogUtil.error(TAG, 'getUIContext failed with err: ' + JSON.stringify(error));
+    }
+
     const kvStore: KVStoreInterface | undefined = await kvManager.getKVStore('webapp');
 
     try {

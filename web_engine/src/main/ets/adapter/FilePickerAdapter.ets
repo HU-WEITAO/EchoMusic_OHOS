@@ -67,6 +67,31 @@ export class FilePickerAdapter extends BaseAdapter {
   }
 
   @LogMethod
+  authorizeResourceDirPicker(dirUri: string, callback: (success: boolean) => void) {
+    let DocumentSelectOptions = new picker.DocumentSelectOptions();
+    DocumentSelectOptions.authMode = true;
+    DocumentSelectOptions.defaultFilePathUri = dirUri;
+    let documentPicker = new picker.DocumentViewPicker();
+    documentPicker.select(DocumentSelectOptions)
+      .then((selectResult) => {
+        try {
+          if (selectResult.length !== 0) {
+            this.permissionManagerAdapter.fileAccessPersist(selectResult);
+            callback(true);
+          } else {
+            callback(false);
+          }
+        } catch (err) {
+          LogUtil.error(TAG, `authorizeResourceDirPicker persist failed: ${JSON.stringify(err)}`);
+          callback(false);
+        }
+      }).catch((err: Error) => {
+        LogUtil.error(TAG, `authorizeResourceDirPicker failed: ${JSON.stringify(err)}`);
+        callback(false);
+      });
+  }
+
+  @LogMethod
   showDirDocumentViewPicker(file_access_persist: boolean,
     callback: (path: string) => void) {
     let DocumentSelectOptions = new picker.DocumentSelectOptions();

@@ -5,8 +5,7 @@
 import { WebEmbeddedWindow } from 'web_engine';
 import { KeyCode } from '@kit.InputKit';
 
-let storage = LocalStorage.getShared();
-@Entry(storage)
+@Entry({ useSharedStorage: true })
 @Component
 struct EmbeddedWindow {
   build() {

@@ -16,8 +16,7 @@ import { consumeLyricViewBack } from '../utils/LyricBackBridge';
 const TAG: string = 'Index';
 
 CustomChildProcess.toString();
-let storage = LocalStorage.getShared();
-@Entry(storage)
+@Entry({ useSharedStorage: true })
 @Component
 struct Index {
   @LocalStorageLink('xcomponentId') xComponentId: string = '';

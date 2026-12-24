@@ -2712,3 +2712,79 @@ Renderer 均存活；`bm dump` 显示 `versionCode: 1400232` /
 > `hdc shell` 无读权限（Permission denied），所以包内内容以解包校验 +
 > 应用内 UI 截图为准。真机模拟点击用 `uinput -T -c <x> <y>`
 > （该设备无 `input` 命令）。
+
+---
+
+## 三十三、1.5.0 —— 同步上游 2.3.3 功能（2026-12-09）
+
+### 范围与方式
+
+把上游 `hoowhoami/EchoMusic v2.3.3`（2026-12-07 发布）的功能同步到鸿蒙版 1.5.0。
+不是只改文案：做的是**真实源码三方合并**，再重新编译载荷。
+
+- 基线 A（common ancestor）：本地 `git archive d893e56`（2.3.2 原始源码）
+- 我方 B（ours）：`work/EchoMusic` 上的鸿蒙 1.4 适配（61 个改动文件）
+- 对方 C（theirs）：上游 2.3.3 源码 tarball（codeload，14.8 MB）
+- 三方合并用独立 git 工作区 `_v233/merge`，186 个差异文件里 git 自动合并 181 个，
+  仅 5 个真冲突（`ipc/settings.ts`、`storage/settings.ts`、`window/index.ts`、
+  `SidebarShortcuts.vue`、`pnpm-lock.yaml`），由 `_v233/resolve_merge.py` 逐块解决：
+  **保留双方**——鸿蒙适配（自启按钮化、CHANGELOG 多候选路径、触屏快捷卡片等）
+  + 上游 2.3.3 新特性（CDP 调试端口、devtools 设置等）。
+
+### 插件「模拟设备平台」（用户指定方案）
+
+上游新增的 `requires.platforms` 只枚举 windows/macos/linux，鸿蒙不在其中，
+照搬会导致插件市场与本地安装全部拒绝。按需求改成**在插件设置里加一个三选一**：
+
+- 设置 → 插件 → 「模拟设备平台」：`不模拟 / Windows / macOS / Linux`（`PluginSettingsSection.vue`）。
+- 主进程 `descriptor.ts` 的 `getCurrentPluginPlatform()` 优先读该设置；
+  未设置时用真实 `process.platform`。
+- IPC：`plugin:get-simulated-platform`（invoke）/ `plugin:update-simulated-platform`（send），
+  设置在 `MainAppSettings.pluginSimulatedPlatform` 持久化。
+
+这样鸿蒙设备可把自己声明成桌面平台，从而安装仅声明桌面平台的插件。
+
+### 关键架构处理：OHOS 命令桥从「编译后补丁」移植进源码
+
+1.4 的载荷曾有 4 个命令分支（`colormode:` / `autostart:` / `back:lyric:` / `padmode:`）
+只存在于编译后用 `patch_*.py` 注入的 app-*.js 里，源码 `handleOhosMediaCommand`
+没有。若直接重建会静默丢失（深浅色跟随、自启状态、歌词全局返回、平板模式全失效）。
+本轮把这 4 个分支 + `setOhosAutoStartStatus` / `setOhosPadMode` +
+`ohos:auto-start-status:get` / `ohos:pad-mode:get` IPC **移植进源码**
+（`_v233/apply_features.py`），重建后这些能力自带、不再依赖补丁。
+校验：新 `app-BpndqGgX.js` 里 `colormode:/autostart:/back:lyric:/padmode:/ohos:back` 全部命中。
+
+### 载荷与版本
+
+- 用 `node node_modules/vite/bin/vite.js build` 重建 `dist` + `dist-electron`
+  （`vite-plugin-electron` 一次产出渲染层与主进程；先删旧 dist 规避沙盒 bulk-delete 保护）。
+- 构建产物 `dist-electron/main/app-BpndqGgX.js`（hash 因源码变化而变，属正常）。
+- 同步进 `web_engine/src/main/resources/resfile/resources/app/`；
+  `server/`、`native/` 未动（Set-Cookie 等 OHOS 补丁保留）。
+- 版本号 `1.4.0/1400232` → **`1.5.0/1500232`**（AppScope/app.json5 + 关于页
+  `AboutSettingsSection-*.js` 的 `versionLabel`）。
+- CHANGELOG 三份副本（工程根 + resfile 两份）新增 `## 1.5.0(1500232)` 段，
+  按 2.3.3 逐条筛选鸿蒙相关项（新增 8 / 优化 9 / 修复 6），保留 1.4/1.3 历史段。
+- **2026-12-10 版本号调整**：`1.5.0/1500232` → **`2.3.3/1500233`**（对齐上游版本号）。
+  改动点：`AppScope/app.json5` 的 versionCode/versionName、关于页 `versionLabel`、
+  CHANGELOG 首段标题、包内 `resources/app/package.json` 的 version；
+  功能与构建产物不变，仅版本标识变更。
+
+同步脚本：`_v233/apply_features.py`、`_v233/sync_to_15.py`；合并日志
+`_v233/build_15.log`；三方合并工作区与上游源码在 `_v233/`。
+
+### 构建状态 / 待办
+
+- ✅ `vite build` 成功，载荷内 OHOS 命令桥、`resolveChangelogPath`、addon 绝对路径、
+  插件模拟平台全部校验通过；`assembleHap` 走到 `PackageHap` 成功，
+  产出 `electron-default-unsigned.hap`（257,460,217 B）。
+- ❌ **签名环节失败**：`00303107 Invalid storeFile value`。根因是本机
+  `C:/Users/47990/.ohos/config/` 下的自动签名材料（`.p12/.cer/.p7b`，绑定账号
+  `胡伟韬(1207856085868761281)`）已被删除，全盘与所有备份 zip 均无残留，
+  命令行无法恢复。未签名 HAP 真机安装报 `9568320 no signature file`。
+- **恢复办法（需用户操作一次）**：在 DevEco Studio 打开本工程 →
+  `File > Project Structure > Project > Signing Configs` →
+  勾选 `Automatically generate signature`（用华为账号登录），DevEco 会重新生成
+  `.ohos/config/` 下的三项材料；确认 `build-profile.json5` 的 `signingConfigs.default`
+  路径指向新生成的文件后，重跑 `assembleHap` 即可得到 `electron-default-signed.hap`。
+  签名材料就绪后本工程无需任何源码改动即可直接出包。

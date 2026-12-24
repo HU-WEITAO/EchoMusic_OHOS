@@ -7,12 +7,14 @@ import lazy { DragDropAdapter } from '../adapter/DragDropAdapter';
 import LogUtil from '../utils/LogUtil';
 import { ConfigData, ContextType, PanAction } from '../common/Constants';
 import Inject from '../common/InjectModule';
+import { AbilityManager } from '../common/AbilityManager';
 import JsBindingUtils from '../utils/JsBindingUtils';
 import { MultiInputAdapter } from '../adapter/MultiInputAdapter';
 import { DragParamManager } from '../common/DragParamManager';
 import { window } from '@kit.ArkUI';
 import { NativeThemeAdapter } from '../adapter/NativeThemeAdapter'
 import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import { getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 @Component
 export struct WebWindow {
@@ -42,6 +44,7 @@ export struct WebWindow {
   }
 
   aboutToDisappear(): void {
+    Inject.get(AbilityManager).removeMessageBox(this.xComponentId);
     this.dragParamManager.removeDragContextData(this.xComponentId);
   }
 
@@ -98,8 +101,8 @@ export struct WebWindow {
       .onDragMove((event?: DragEvent) => {
         let windowX = event?.getWindowX();
         let windowY = event?.getWindowY();
-        windowX = this.getUIContext().vp2px(windowX);
-        windowY = this.getUIContext().vp2px(windowY);
+        windowX = vp2px(windowX);
+        windowY = vp2px(windowY);
         this.dragDropAdapter.dragMove(this.xComponentId,
                                       windowX,
                                       windowY - this.statusBarHeight);
@@ -139,11 +142,12 @@ export struct WebWindow {
 
     let prop = this.window?.getWindowProperties();
     if (prop) {
+      const rect = getValidWindowRect(prop);
       let windowRect: WindowBound = {
-        left: prop.windowRect.left,
-        top: prop.windowRect.top,
-        width: prop.windowRect.width,
-        height: prop.windowRect.height
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
       }
 
       let drawableRect: WindowBound = {

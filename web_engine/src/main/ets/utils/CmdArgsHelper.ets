@@ -47,7 +47,7 @@ export class CmdArgsHelper {
   private static readonly DEFAULT_ARGS: string[] = [
     "chrome",
     "--use-gl=egl",
-    "--enable-features=UseOzonePlatform",
+    "--enable-features=UseOzonePlatform,OzoneBubblesUsePlatformWidgets",
     "--ozone-platform=ohos",
     "--enable-logging",
     "--no-zygote",

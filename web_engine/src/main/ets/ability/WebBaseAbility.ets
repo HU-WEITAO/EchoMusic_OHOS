@@ -301,8 +301,6 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
       LogUtil.error(TAG, `Failed to set the navigation indicator to be invisible. Code is ${err.code}, message is ${err.message}`);
     });
  
-    // The top status bar is set up to be hidden when in full-screen mode and displayed when maximized.
-    //
     // 平板「常规（全屏）模式」需要自动隐藏状态栏：
     // WebAbility.onPadWindowStageCreate 会以 isFullScreen=false 调到这里，官方逻辑会把
     // 状态栏重新显示出来（!isFullScreen === true），这正是平板模式下那条状态栏的来源。

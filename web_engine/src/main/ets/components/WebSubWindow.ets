@@ -13,20 +13,26 @@ import { DragParamManager } from '../common/DragParamManager';
 @Component
 export struct WebSubWindow {
   private static TAG: string = 'WebSubWindow';
-  @LocalStorageLink('subWindowParams') params: IParams = {
+  @State params: IParams = {
     id: '',
     size: [0, 0], // [width, height]
     initColorRgb: '#ffffff',
   };
-  private xComponentId: string = this.params.id;
+  private xComponentId: string = '';
   private LIBRARY_NAME: string = 'adapter';
   private XCOMPONENT_NAME: string = 'subXcomponent';
-  private MODULE_NAME: string = this.xComponentId + ':' + this.XCOMPONENT_NAME;
+  private MODULE_NAME: string = '';
   private dragDropAdapter: DragDropAdapter = Inject.get(DragDropAdapter);
   private multiInputAdapter: MultiInputAdapter = Inject.get(MultiInputAdapter);
   private dragParamManager = Inject.get(DragParamManager);
 
   aboutToAppear(): void {
+    const sharedStorage = this.getUIContext().getSharedLocalStorage();
+    if (sharedStorage) {
+      this.params = sharedStorage.get<IParams>('subWindowParams') || this.params;
+    }
+    this.xComponentId = this.params.id;
+    this.MODULE_NAME = this.xComponentId + ':' + this.XCOMPONENT_NAME;
     this.dragParamManager.addDragContextData({
       id: this.xComponentId,
       uiContext: this.getUIContext(),
@@ -68,8 +74,8 @@ export struct WebSubWindow {
       .onDragMove((event?: DragEvent) => {
         let windowX = event?.getWindowX();
         let windowY = event?.getWindowY();
-        windowX = this.getUIContext().vp2px(windowX);
-        windowY = this.getUIContext().vp2px(windowY);
+        windowX = vp2px(windowX);
+        windowY = vp2px(windowY);
         this.dragDropAdapter.dragMove(this.xComponentId, windowX, windowY);
       })
       .onDragLeave(() => {

@@ -14,9 +14,9 @@ import LaunchHelper from '../utils/LaunchHelper';
 import { ContextAdapter } from './ContextAdapter';
 import { fileShare } from '@kit.CoreFileKit';
 import preferences from '@ohos.data.preferences';
-import prompt from '@ohos.promptAction'
-import { promptAction } from '@kit.ArkUI';
+import { promptAction, UIContext, window } from '@kit.ArkUI';
 import { Want } from '@kit.AbilityKit';
+
 
 const CONFIRM: number = 0;
 const ERROR: number = -1;
@@ -320,7 +320,15 @@ export class PermissionManagerAdapter extends BaseAdapter {
   private async openPermissionConfirmDialog(activeContext: Context, confirmParams: ConfirmParams, callback: Function) {
     let bundleInfo: bundleManager.BundleInfo =
       await bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
-    promptAction.showDialog({
+    const activeWindow: window.Window | undefined = this.ctxAdapter.getActiveProxy()?.getWindow();
+    const uiContext: UIContext | undefined = activeWindow?.getUIContext();
+    if (!uiContext) {
+      callback(ERROR);
+      LogUtil.error(TAG, 'Cannot show permission dialog without UIContext');
+      return;
+    }
+    const dialogShowPromise: Promise<promptAction.ShowDialogSuccessResponse> =
+      uiContext.getPromptAction().showDialog({
       title: confirmParams.title,
       message: confirmParams.content,
       buttons: [
@@ -333,7 +341,8 @@ export class PermissionManagerAdapter extends BaseAdapter {
           color: '#000000'
         }
       ],
-    }).then(data => {
+    });
+    dialogShowPromise.then((data: promptAction.ShowDialogSuccessResponse) => {
       if (data.index === CONFIRM) {
         let wantInfo: Want = {
           bundleName: 'com.huawei.hmos.settings',

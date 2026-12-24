@@ -9,7 +9,7 @@ import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import { ContextAdapter } from '../adapter/ContextAdapter';
 import { AppWindowAdapter } from '../adapter/AppWindowAdapter';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
-import { DisplayAdapter } from  '../adapter/DisplayAdapter';
+import { DisplayAdapter, IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 import { NativeThemeAdapter } from '../adapter/NativeThemeAdapter';
 import { AbilityManager } from '../common/AbilityManager';
 import { Configuration } from '@ohos.app.ability.Configuration';
@@ -143,7 +143,7 @@ export class WebAbility extends WebBaseAbility {
         data.on('windowStatusChange', (status) => {
           this.nativeContext.OnWindowStatusChange(this.xcomponentId, status);
           // 进/出自由多窗、最大化、还原时系统可能重建装饰栏并把三键恢复显示，
-          // 每次形态变化都重新压一遍（非自由多窗时内部直接返回）。
+          // 每次形态变化都重新压一遍（非平板/非自绘标题栏时内部直接返回）。
           this.applySystemCaptionButtonPolicy(data);
           if (status === window.WindowStatusType.MINIMIZE || this.deviceModeChangeEvent === undefined) {
             return;
@@ -161,9 +161,10 @@ export class WebAbility extends WebBaseAbility {
       try {
         data.on('windowSizeChange', (size) => {
           const prop = data.getWindowProperties();
+          const rect = getValidWindowRect(prop);
           let windowBound: WindowBound = {
-            left: prop.windowRect.left + prop.drawableRect.left,
-            top: prop.windowRect.top + prop.drawableRect.top,
+            left: rect.left + prop.drawableRect.left,
+            top: rect.top + prop.drawableRect.top,
             width: size.width - prop.drawableRect.left - prop.drawableRect.left,
             height: size.height - prop.drawableRect.left - prop.drawableRect.top,
           };
@@ -174,7 +175,7 @@ export class WebAbility extends WebBaseAbility {
       }
 
       try {
-        data.on("windowRectChange", (option) => {
+        const rectChangeCallback = (option: window.RectChangeOptions) => {
           const prop = data.getWindowProperties();
           const rect = option.rect;
           let windowBound: window.Rect = {
@@ -186,7 +187,23 @@ export class WebAbility extends WebBaseAbility {
           this.nativeContext.OnWindowRectChange(this.xcomponentId,
             windowBound,
             option.reason.valueOf());
+          // 自由多窗拖动/缩放后系统会重建装饰栏，三键可能被重新画出，这里再压一次。
+          this.applySystemCaptionButtonPolicy(data);
+        };
+        data.on('windowRectChange', (option: window.RectChangeOptions) => {
+          if (!IsGlobalPositionDisabled()) {
+            return;
+          }
+          rectChangeCallback(option);
         });
+        if (deviceInfo.sdkApiVersion >= 20) {
+          data.on('rectChangeInGlobalDisplay', (option: window.RectChangeOptions) => {
+            if (IsGlobalPositionDisabled()) {
+              return;
+            }
+            rectChangeCallback(option);
+          });
+        }
       } catch (exception) {
         LogUtil.error(TAG,'Failed to listener for window rect changes: ' + JSON.stringify(exception));
       }
@@ -195,11 +212,12 @@ export class WebAbility extends WebBaseAbility {
         data.on('windowEvent', (type) => {
           if (type == window.WindowEventType.WINDOW_SHOWN) {
             const prop = data.getWindowProperties();
+            const rect = getValidWindowRect(prop);
             let windowBound: WindowBound = {
-              left: prop.windowRect.left + prop.drawableRect.left,
-              top: prop.windowRect.top + prop.drawableRect.top,
-              width: prop.windowRect.width - prop.drawableRect.left - prop.drawableRect.left,
-              height: prop.windowRect.height - prop.drawableRect.left - prop.drawableRect.top,
+              left: rect.left + prop.drawableRect.left,
+              top: rect.top + prop.drawableRect.top,
+              width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+              height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
             };
             this.nativeContext.OnWindowRectChange(this.xcomponentId, windowBound, 0);
             // 窗口显示时系统可能重建装饰栏并把三键恢复，再压一次。
@@ -348,10 +366,23 @@ export class WebAbility extends WebBaseAbility {
         LogUtil.info(TAG, 'tablet free multi-window model is disabled');
       }
 
-      // 平板：系统三键会压在应用自绘标题栏右上角，这里统一关掉。
+      // 平板 + 自绘标题栏：系统三键会叠在自绘按钮右上角，统一关掉。
       // 上面的 isPadNormalModel() 分支依赖 observer 异步状态，冷启动可能进不去，
-      // 所以必须独立再压一次；策略本身不再依赖任何模式判据，其余形态内部直接返回。
+      // 所以必须独立再压一次；其余形态（2in1 / PC / phone）内部直接返回。
       this.applySystemCaptionButtonPolicy(window);
+      // Electron 40 适配层在开窗之后才由 Chromium 下发 frame preference，
+      // 这条异步路径可能重新打开系统三键。三次延迟补压覆盖该时序，
+      // 判据不满足时策略内部直接返回，无副作用。
+      const captionDelays: number[] = [400, 1500, 3500];
+      for (let i = 0; i < captionDelays.length; i++) {
+        setTimeout(() => {
+          try {
+            this.applySystemCaptionButtonPolicy(windowStage.getMainWindowSync());
+          } catch (exception) {
+            LogUtil.warn(TAG, 'pad policy: delayed re-assert skipped: ' + JSON.stringify(exception));
+          }
+        }, captionDelays[i]);
+      }
 
       // window title button rect change callback must registered after loadContent/setUIContent
       try {
@@ -387,35 +418,15 @@ export class WebAbility extends WebBaseAbility {
       }
 
       if(deviceInfo.deviceType == 'tablet') {
-        // UIAbility 自带 context，替代已废弃的全局 getContext()。
-        const context: Context = this.context;
+        const context = this.context;
         let res: boolean = settings.registerKeyObserver(context,
           'window_pcmode_switch_status', settings.domainName.USER_PROPERTY, () => {
           this.contextAdapter?.updateWindowPcmodeSwitchStatus(context);
-          // 用户从「平板常规」切进/切出自由多窗时立即重判三键显隐。
-          this.applySystemCaptionButtonPolicy(window);
         });
         LogUtil.info(TAG, 'register window_pcmode_switch_status,res:' + res + ',xcomponentId:' + this.xcomponentId);
         if (res) {
           this.contextAdapter?.updateWindowPcmodeSwitchStatus(context);
         }
-        // observer 注册完成后再压一次：覆盖构造阶段系统设置读取失败的冷启动场景。
-        this.applySystemCaptionButtonPolicy(window);
-      }
-
-      // Electron 40 适配层在开窗之后才由 Chromium 下发 frame preference
-      // （WebBaseAbility 注释："Keep the window undecorated until Chromium
-      // supplies its frame preference"），这条异步路径可能重新打开系统三键。
-      // 三次延迟补压覆盖该时序；判据不满足时策略内部直接返回，无副作用。
-      const captionDelays: number[] = [400, 1500, 3500];
-      for (let i = 0; i < captionDelays.length; i++) {
-        setTimeout(() => {
-          try {
-            this.applySystemCaptionButtonPolicy(windowStage.getMainWindowSync());
-          } catch (exception) {
-            LogUtil.warn(TAG, 'pad policy: delayed re-assert skipped: ' + JSON.stringify(exception));
-          }
-        }, captionDelays[i]);
       }
 
       try {
@@ -564,11 +575,7 @@ export class WebAbility extends WebBaseAbility {
     this.updateAvoidAreaStatus(false);
 
     let avoidArea = windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-    // 平板常规模式下状态栏已隐藏，但 getWindowAvoidArea 仍会返回状态栏高度
-    // （沉浸式语义：布局铺满，避让区照旧上报）。此时内容边界必须按 0 处理，
-    // 否则顶部会留下一条与页面不连续的空白带。其它形态一律保留原避让值。
-    const padImmersive = this.isPadImmersiveMode();
-    let statusBarHeight = padImmersive ? 0 : avoidArea.topRect.height;
+    let statusBarHeight = avoidArea.topRect.height;
     storage.setOrCreate('statusBarHeight', statusBarHeight);
     this.displayAdapter?.setStatusBarHeight(statusBarHeight);
 
@@ -577,7 +584,7 @@ export class WebAbility extends WebBaseAbility {
         return;
       }
 
-      let statusBarHeight = this.isPadImmersiveMode() ? 0 : data.area.topRect.height;
+      let statusBarHeight = data.area.topRect.height;
       storage.setOrCreate('statusBarHeight', statusBarHeight);
       LogUtil.info(TAG, 'Avoidarea changes,statusBarHeight:' + statusBarHeight);
       this.displayAdapter?.setStatusBarHeight(statusBarHeight);
@@ -589,10 +596,10 @@ export class WebAbility extends WebBaseAbility {
       let prop = windowClass.getWindowProperties();
       prop.drawableRect.height = prop.drawableRect.height + prop.drawableRect.top;
       prop.drawableRect.top = 0;
-
+      const rect = getValidWindowRect(prop);
       let windowBound: window.Rect = {
-        left: prop.windowRect.left + prop.drawableRect.left,
-        top: prop.windowRect.top + prop.drawableRect.top + statusBarHeight,
+        left: rect.left + prop.drawableRect.left,
+        top: rect.top + prop.drawableRect.top + statusBarHeight,
         width: prop.drawableRect.width,
         height: prop.drawableRect.height - statusBarHeight,
       };
@@ -637,35 +644,27 @@ export class WebAbility extends WebBaseAbility {
    * 画三键，两组按钮就叠在右上角。注意 setWindowDecorVisible(false) 只隐藏
    * 标题栏本体，三键是独立控制的，必须单独关。
    *
-   * ★ 判据与 1.3.0 已验证的做法完全一致，只有两条：
+   * ★ 判据与 1.3.0 已验证的做法一致，只有两条：
    *     PAD_HIDE_SYSTEM_CAPTION_BUTTONS && deviceType === 'tablet' && hideTitleBar
-   *   绝不要再加 window_pcmode_switch_status / isSystemModePc / isPadNormalModel
-   *   之类的模式判断：23 节初版加过，实机上这些系统设置键取值不满足，策略
-   *   与 AppWindowAdapter 的拦截闸一起静默失效，三键仍然显示。
-   *   平板常规全屏本来就不画三键，因此"平板全形态隐藏"等价于用户要的
-   *   "去掉自由多窗上的系统三键"；2in1 / PC / phone 保持官方原逻辑。
+   *   不要再加 window_pcmode_switch_status / isSystemModePc / isPadNormalModel
+   *   之类的模式判断：实机上这些系统设置键取值不满足，策略与 AppWindowAdapter
+   *   的拦截闸会一起静默失效，三键仍然显示。2in1 / PC / phone 保持官方原逻辑。
    */
   private applySystemCaptionButtonPolicy(windowClass: window.Window): void {
     if (!PAD_HIDE_SYSTEM_CAPTION_BUTTONS || !this.hideTitleBar) {
-      LogUtil.info(TAG, `pad policy: skip (switch=${PAD_HIDE_SYSTEM_CAPTION_BUTTONS}, ` +
-        `hideTitleBar=${this.hideTitleBar})`);
       return;
     }
     if (deviceInfo.deviceType !== 'tablet') {
-      LogUtil.info(TAG, `pad policy: skip (deviceType=${deviceInfo.deviceType})`);
       return;
     }
     try {
       // 三个参数依次为 最大化/还原、最小化、关闭。全 false = 三键都不画。
       windowClass.setWindowTitleButtonVisible(false, false, false);
-      LogUtil.info(TAG, `pad policy: native caption buttons hidden ` +
-        `(deviceType=${deviceInfo.deviceType}, hideTitleBar=${this.hideTitleBar})`);
     } catch (exception) {
       LogUtil.error(TAG, 'pad policy: hide caption buttons failed: ' + JSON.stringify(exception));
     }
     try {
       // 三键区域归零同步给渲染层：自绘标题栏右侧不必再为系统三键留白。
-      // 显式声明类型，避免 ArkTS 的 arkts-no-untyped-obj-literals 规则拦截。
       const emptyRect: CaptionButtonRect = { right: 0, top: 0, width: 0, height: 0 };
       this.nativeContext.OnCaptionButtonRectChange(this.xcomponentId, emptyRect);
     } catch (exception) {

@@ -2,15 +2,15 @@
   "app": {
     "bundleName": "com.hwt.echomusic",
     "vendor": "echomusic",
-    // 1.4.0：Electron 40 / Chromium 144 运行时迁移版。versionCode 调整为
-    // 1400232（与 1.4.0 主版本对齐且保持单调递增），避免降级安装导致
+    // 2.3.3：版本号对齐上游 EchoMusic 2.3.3。versionCode 调整为
+    // 1500233（在 1.5.0 的 1500232 上单调递增），避免降级安装导致
     // 沙箱数据被清空；旧构建号见 README-编译说明.md 的历史章节。
-    "versionCode": 1400232,
+    "versionCode": 1500233,
     // versionName 必须是纯语义化版本（应用市场会自行追加 "(versionCode)" 展示/校验），
-    // 不要写成 "1.4.0(1400232)"：否则包信息显示成 "1.4.0(1400232) (1400232)"，
+    // 不要写成 "2.3.3(1500233)"：否则包信息显示成 "2.3.3(1500233) (1500233)"，
     // 上传应用市场会因版本名格式不合规报错。界面上的完整版本号由
     // AboutSettingsSection.vue 的 versionLabel 硬编码展示，CHANGELOG 标题保留带构建号写法。
-    "versionName": "1.4.0",
+    "versionName": "2.3.3",
     "icon": "$media:app_icon",
     "label": "$string:app_name",
     "configuration": "$profile:configuration"

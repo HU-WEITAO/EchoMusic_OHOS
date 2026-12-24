@@ -4,7 +4,7 @@
 
 import { injectable } from 'inversify';
 import { textToSpeech } from '@kit.CoreSpeechKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import audio from '@ohos.multimedia.audio';
 
 import { BaseAdapter } from '../common/BaseAdapter';
@@ -63,12 +63,18 @@ function adjustSpeechVolumeOfSpeakParams(speakParams: SpeakingParams): SpeakingP
   let audioVolumeManager = audio.getAudioManager().getVolumeManager();
   let systemVolume: number | undefined;
   try {
-    let audioVolumeGroupManager: audio.AudioVolumeGroupManager =
-      audioVolumeManager.getVolumeGroupManagerSync(audio.DEFAULT_VOLUME_GROUP_ID);
-    systemVolume = audioVolumeGroupManager.getVolumeSync(audio.AudioVolumeType.MEDIA);
+    // getVolumeSync is deprecated since API 20, replaced by getVolumeByStream (API 20+).
+    // Use getVolumeByStream on API 20+, fall back to getVolumeSync on older versions.
+    if (deviceInfo.sdkApiVersion >= 20) {
+      systemVolume = audioVolumeManager.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
+    } else {
+      let audioVolumeGroupManager: audio.AudioVolumeGroupManager =
+        audioVolumeManager.getVolumeGroupManagerSync(audio.DEFAULT_VOLUME_GROUP_ID);
+      systemVolume = audioVolumeGroupManager.getVolumeSync(audio.AudioVolumeType.MEDIA);
+    }
   } catch (err) {
     let error = err as BusinessError;
-    LogUtil.error(TAG, `tts Failed to get audioVolumeGroupManager, error: ${error}`);
+    LogUtil.error(TAG, `tts Failed to get system volume, error: ${error}`);
   }
   if (typeof systemVolume === "number" && clonedSpeakParams.extraParams) {
     // Converts the system volume to a percentage, which is used to scale the speak input volume parameter.
